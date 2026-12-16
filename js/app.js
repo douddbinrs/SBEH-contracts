@@ -656,7 +656,7 @@ async function ghPut(path, text, sha, g = SRC.gh) {
   const body = { message: `الخريطة: تحديث ${path}`, content: b64e(text), branch: g.branch };
   if (sha) body.sha = sha;
   const r = await ghApi(g, 'PUT', ghPath(g, path), body);
-  if (r.ok) return;
+  if (r.ok) return (r.data && r.data.commit && r.data.commit.sha) || '';
   if ((r.status === 409 || r.status === 422) && n === 0) { sha = undefined; continue; } // حد عدّل الملف في نفس الوقت
   throw new Error(ghErr(r));
  }
@@ -671,6 +671,63 @@ async function ghConnect(g, remember, quiet = false) {
  if (!quiet) { const root = { ...g, dir: '' }; try { if (!(await ghGet('.nojekyll', root))) await ghPut('.nojekyll', '\n', null, root); } catch (_) {} }
 }
 function ghDisconnect() { SRC.gh = null; SRC.writable = false; ghForget(); }
+
+/* ---------- التحديث اللحظي (الجرس) ----------
+   بعد كل حفظ على GitHub، صفحة المحرر بتبعت على ntfy.sh رسالة فيها رقم الـ commit (sha)
+   وأسماء الملفات اللي اتغيّرت بس. كل صفحة مفتوحة سامعة، وبتجيب الملفات دي من
+   raw.githubusercontent.com بالـ sha نفسه: عنوان مبيتغيرش، فمفيش نسخة قديمة في الـ cache،
+   ومش بيتحسب من حد الـ GitHub API. أي رسالة sha بتاعها مش في الريبو بتتجاهل. */
+const LIVE = { es: null, on: false, at: 0, boardAt: 0, seen: new Set(), q: [], run: false };
+const liveCfg = () => { const c = CFG.live || {}; return c.ntfy && c.topic ? c : null; };
+const liveRepo = () => { const g = SRC.gh || ghGuess(); return g.owner && g.repo ? g : null; };
+const liveOK = () => !!liveCfg() && !!liveRepo() && SRC.mode === 'http' && !localEdit()
+ && (/\.github\.io$/i.test(location.hostname) || !!(CFG.github || {}).owner);
+const rawUrl = (g, sha, p) => `${(CFG.live || {}).raw || 'https://raw.githubusercontent.com'}/${encodeURIComponent(g.owner)}/${encodeURIComponent(g.repo)}/${sha}/`
+ + [g.dir, p].join('/').split('/').filter(Boolean).map(encodeURIComponent).join('/');
+async function bell(sha, paths) {
+ const c = liveCfg(); if (!c || !SRC.gh || !sha) return false;
+ try { const r = await fetch(`${c.ntfy}/${encodeURIComponent(c.topic)}`, { method: 'POST', body: JSON.stringify({ sha, paths, savedAt: Date.now() }) }); return r.ok; }
+ catch (_) { return false; }
+}
+function liveConnect() {
+ if (LIVE.es || !liveOK() || !window.EventSource) return;
+ const c = liveCfg();
+ const es = LIVE.es = new EventSource(`${c.ntfy}/${encodeURIComponent(c.topic)}/sse?since=10m`);
+ es.onopen = () => { if (!LIVE.on) { LIVE.on = true; renderSrc(); } };
+ es.onerror = () => { if (LIVE.on) { LIVE.on = false; renderSrc(); } };
+ es.onmessage = e => { let j; try { j = JSON.parse(e.data); } catch (_) { return; } if (j && j.event === 'message' && j.message) { LIVE.q.push(j.message); liveDrain(); } };
+}
+async function liveDrain() {
+ if (LIVE.run) return; LIVE.run = true;
+ try {
+  while (LIVE.q.length) {
+   if (busy || drag) { await new Promise(r => setTimeout(r, 300)); continue; }
+   const m = LIVE.q.shift();
+   try { await onBell(m); } catch (_) {}
+  }
+ } finally { LIVE.run = false; }
+}
+async function onBell(msg) {
+ let d; try { d = JSON.parse(msg); } catch (_) { return; }
+ const sha = String((d && d.sha) || '');
+ if (!/^[0-9a-f]{40}$/.test(sha) || LIVE.seen.has(sha)) return;
+ LIVE.seen.add(sha);
+ const all = PATHS(), paths = [...new Set(Array.isArray(d.paths) ? d.paths : [])].filter(p => all.includes(p));
+ const g = liveRepo(); if (!paths.length || !g) return;
+ const pre = {};
+ for (const p of paths) { // كل الملفات لازم تيجي من الـ commit ده، وإلا الرسالة كلها تتجاهل
+  const r = await fetch(rawUrl(g, sha, p), { cache: 'no-store' });
+  if (!r.ok) return;
+  pre[p] = await r.text();
+ }
+ if (pre['data/board.json'] != null) { // نسخة أقدم من اللي معانا؟ (رسالة قديمة أو مزيفة)
+  let b; try { b = JSON.parse(pre['data/board.json']); } catch (_) { return; }
+  if ((b.savedAt || 0) < LIVE.boardAt) return;
+ }
+ LIVE.at = Date.now();
+ busy = true;
+ try { await applyChanged(paths, async p => pre[p]); } finally { busy = false; }
+}
 
 function download(name, text, type) {
  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name;
@@ -733,7 +790,7 @@ function boardObj(savedAt) {
  const positions = {}; members.forEach(m => { if (pos[m.name]) positions[m.raw || m.name] = pos[m.name].map(v => Math.round(v)); });
  return { version: 1, savedAt, note: 'يكتب هذا الملفَّ تطبيقُ الخريطة: مواضع الأعضاء والخطوط بينهم. لا حاجة إلى تعديله يدويًّا.', positions, links: links.map(l => ({ from: l.a, to: l.b, type: l.t, label: l.label || '' })) };
 }
-function applyBoard(b) { pos = { ...(b.positions || {}) }; links = (b.links || []).map(l => ({ a: l.from, b: l.to, t: TY[l.type] ? l.type : 'data', label: l.label || '' })); }
+function applyBoard(b) { LIVE.boardAt = Math.max(LIVE.boardAt, b.savedAt || 0); pos = { ...(b.positions || {}) }; links = (b.links || []).map(l => ({ a: l.from, b: l.to, t: TY[l.type] ? l.type : 'data', label: l.label || '' })); }
 function applyMembers(list) {
  BASE = {}; list.forEach(m => BASE[m.name] = { ...m });
  members = list.map(m => ({ ...m, ...(edits[m.name] || {}) }));
@@ -774,47 +831,55 @@ async function save() {
  }
  busy = true; if (SRC.gh) toast('جاري الحفظ على GitHub…');
  try {
+  let sha = '';
+  const wrote = [];
   if (editCount()) {
    const fresh = parseTeam(await readText('data/team.csv'));
    fresh.list.forEach(m => Object.assign(m, edits[m.name] || {}));
    const csv = toCSV(fresh.list, fresh.meta);
-   await writeText('data/team.csv', csv); lastText['data/team.csv'] = csv;
+   sha = (await writeText('data/team.csv', csv)) || sha; wrote.push('data/team.csv'); lastText['data/team.csv'] = csv;
    edits = {}; TEAM_META = fresh.meta;
    applyMembers(fresh.list);
   }
   const bj = JSON.stringify(boardObj(savedAt), null, 2) + '\n';
-  await writeText('data/board.json', bj); lastText['data/board.json'] = bj;
+  sha = (await writeText('data/board.json', bj)) || sha; wrote.push('data/board.json'); lastText['data/board.json'] = bj;
+  LIVE.boardAt = Math.max(LIVE.boardAt, savedAt);
   boardDirty = false; saveLocal(savedAt);
   for (const p of ['data/team.csv', 'data/board.json']) { try { SRC.st[p] = await stampOf(p); } catch (_) {} }
-  toast(SRC.gh ? 'اتحفظ على GitHub. الموقع هيتحدّث للزوار خلال دقيقة أو اتنين.' : 'حُفظت التغييرات في ملفات المشروع.', 'ok');
+  toast(!SRC.gh ? 'حُفظت التغييرات في ملفات المشروع.' : (await bell(sha, wrote)) ? 'اتحفظ على GitHub، وظهر عند الكل.' : 'اتحفظ على GitHub. التحديث اللحظي مش شغال دلوقتي، فهيظهر للزوار خلال دقيقة أو اتنين.', 'ok');
  } catch (e) { toast(errMsg(e), 'bad'); }
  finally { busy = false; renderSrc(); if (!detail && tab === 'tools') renderPanel(); }
 }
 async function poll() {
  if (document.hidden || busy || drag || !(SRC.mode === 'http' || SRC.mode === 'dir')) return;
+ if (LIVE.at && Date.now() - LIVE.at < 180000) return; // الجرس جاب الجديد، وPages لسه ممكن يكون أقدم منه
  busy = true;
  try {
   const changed = [];
   for (const p of PATHS()) { let s; try { s = await stampOf(p); } catch (_) { s = 'missing'; } if (p in SRC.st && SRC.st[p] !== s) changed.push(p); SRC.st[p] = s; }
-  if (!changed.length) return;
-  const typing = panel.contains(document.activeElement) && /INPUT|TEXTAREA/.test(document.activeElement.tagName);
-  const fresh = async p => { const t = await readText(p); if (t === lastText[p]) return null; lastText[p] = t; return t; }; // نفس المحتوى؟ متعملش حاجة
-  const msgs = [];
-  if (changed.includes('data/team.csv')) {
-   try { const t = await fresh('data/team.csv'); if (t != null) { const m = parseTeam(t); TEAM_META = m.meta; applyMembers(m.list); msgs.push('بيانات الأعضاء'); } }
-   catch (e) { toast('تعذّرت قراءة team.csv: ' + e.message, 'bad'); }
-  }
-  if (changed.includes('data/board.json') && !boardDirty) { // لو عندك ترتيب لسه ماتحفظش، ميتغطاش عليه
-   try { const t = await fresh('data/board.json'); if (t != null) { applyBoard(JSON.parse(t)); applyMembers(members.map(m => BASE[m.name] || m)); msgs.push('الترتيب والخطوط'); } } catch (_) {}
-  }
-  const docs = IF.filter(f => changed.includes(f.doc) && f.id !== docEdit);
-  const before = Object.fromEntries(docs.map(f => [f.id, DOCS[f.id] && DOCS[f.id].raw]));
-  for (const f of docs) await loadDoc(f);
-  const dch = docs.filter(f => DOCS[f.id] && DOCS[f.id].raw !== before[f.id]);
-  if (dch.length) { updateCards(); msgs.push(dch.map(f => f.t).join('، ')); }
-  if (msgs.length) toast(`اتحدّث: ${msgs.join(' · ')}`, 'ok');
-  if (msgs.length && !typing && !docEdit) renderPanel('none');
+  if (changed.length) await applyChanged(changed, readText);
  } finally { busy = false; }
+}
+/* بيطبّق الملفات اللي اتغيّرت. read: منين نقرا (الملفات المنشورة، أو نسخة الجرس). */
+async function applyChanged(changed, read) {
+ const typing = panel.contains(document.activeElement) && /INPUT|TEXTAREA/.test(document.activeElement.tagName);
+ const same = (a, b) => a != null && b != null && a.replace(/^\uFEFF/, '') === b.replace(/^\uFEFF/, ''); // المتصفح بيشيل الـ BOM من أول الملف وهو بيقراه
+ const fresh = async p => { const t = await read(p); if (t == null || same(t, lastText[p])) return null; lastText[p] = t; return t; }; // نفس المحتوى؟ متعملش حاجة
+ const msgs = [];
+ if (changed.includes('data/team.csv')) {
+  try { const t = await fresh('data/team.csv'); if (t != null) { const m = parseTeam(t); TEAM_META = m.meta; applyMembers(m.list); msgs.push('بيانات الأعضاء'); } }
+  catch (e) { toast('تعذّرت قراءة team.csv: ' + e.message, 'bad'); }
+ }
+ if (changed.includes('data/board.json') && !boardDirty) { // لو عندك ترتيب لسه ماتحفظش، ميتغطاش عليه
+  try { const t = await fresh('data/board.json'); if (t != null) { applyBoard(JSON.parse(t)); applyMembers(members.map(m => BASE[m.name] || m)); msgs.push('الترتيب والخطوط'); } } catch (_) {}
+ }
+ const docs = IF.filter(f => changed.includes(f.doc) && f.id !== docEdit);
+ const before = Object.fromEntries(docs.map(f => [f.id, DOCS[f.id] && DOCS[f.id].raw]));
+ for (const f of docs) { try { const t = await read(f.doc); if (t != null && !same(t, DOCS[f.id] && DOCS[f.id].raw)) { setDoc(f, t); lastText[f.doc] = t; } } catch (e) { DOCS[f.id] = { ok: false, err: e.message }; } }
+ const dch = docs.filter(f => DOCS[f.id] && DOCS[f.id].raw !== before[f.id]);
+ if (dch.length) { updateCards(); msgs.push(dch.map(f => f.t).join('، ')); }
+ if (msgs.length) toast(`اتحدّث: ${msgs.join(' · ')}`, 'ok');
+ if (msgs.length && !typing && !docEdit) renderPanel('none');
 }
 
 /* ================= الواجهة: الرأس واللوح ================= */
@@ -824,8 +889,8 @@ function updateHeader() {
  $('#sub').textContent = `الأعضاء ${members.length} — SWC ${c.SWC} · MDF ${c.MDF} · HWA ${c.HWA}${ns ? ` · مسارات فرعية ${ns}` : ''}`;
 }
 function srcInfo() {
- if (SRC.gh) return ['live', 'وضع التعديل', `متصل بـ GitHub (${SRC.gh.owner}/${SRC.gh.repo} · ${SRC.gh.branch}). كل حفظ بيتسجّل في الريبو، والموقع بيتحدّث للزوار خلال دقيقة أو اتنين.`];
- if (SRC.mode === 'http') return SRC.writable ? ['live', 'خادم محلي', 'مربوط عبر الخادم المحلي: القراءة والحفظ مباشرة في ملفات المشروع، وتُحدَّث الخريطة تلقائيًّا عند تعديل الملفات.'] : ['', 'مشاهدة', 'وضع المشاهدة: بتشوف آخر نسخة منشورة، وبتتحدّث لوحدها كل دقيقة. تقدر تحرّك الأعضاء عشان تستكشف، بس ده مش بيتحفظ.'];
+ if (SRC.gh) return ['live', 'وضع التعديل', `متصل بـ GitHub (${SRC.gh.owner}/${SRC.gh.repo} · ${SRC.gh.branch}). كل حفظ بيتسجّل في الريبو، و${LIVE.on ? 'بيظهر عند كل اللي فاتحين الموقع في ثانية أو اتنين' : 'بيظهر للزوار خلال دقيقة أو اتنين (التحديث اللحظي مش متصل دلوقتي)'}.`];
+ if (SRC.mode === 'http') return SRC.writable ? ['live', 'خادم محلي', 'مربوط عبر الخادم المحلي: القراءة والحفظ مباشرة في ملفات المشروع، وتُحدَّث الخريطة تلقائيًّا عند تعديل الملفات.'] : LIVE.on ? ['live', 'مباشر', 'وضع المشاهدة (مباشر): أي تعديل بيتحفظ بيظهر عندك لوحده في ثانية أو اتنين. تقدر تحرّك الأعضاء عشان تستكشف، بس ده مش بيتحفظ.'] : ['', 'مشاهدة', 'وضع المشاهدة: بتشوف آخر نسخة منشورة، وبتتحدّث لوحدها كل 20 ثانية تقريبًا. تقدر تحرّك الأعضاء عشان تستكشف، بس ده مش بيتحفظ.'];
  if (SRC.mode === 'dir') return ['live', SRC.dirName, `مربوط بمجلد «${SRC.dirName}»: القراءة والحفظ مباشرة، وتُحدَّث الخريطة تلقائيًّا عند تعديل الملفات.`];
  if (SRC.mode === 'files') return ['warn', 'قراءة فقط', `مقروء من مجلد «${SRC.dirName}» للقراءة فقط في هذا المتصفح: يُحفظ ما تغيّره بتنزيل الملفات.`];
  if (SRC.pendingDir) return ['warn', 'أعد الربط', `المجلد «${SRC.pendingDir.name}» محفوظ، ويحتاج المتصفح إلى إذنك مرة أخرى.`];
@@ -1068,10 +1133,10 @@ async function act(a, b) {
    if (!SRC.writable) { download(f.doc.split('/').pop(), text, 'text/markdown;charset=utf-8'); toast('نزل الملف. حطه في مجلد contract.', 'ok'); break; }
    busy = true; if (SRC.gh) toast('جاري الحفظ على GitHub…');
    try {
-    await writeText(f.doc, text); setDoc(f, text);
+    const sha = await writeText(f.doc, text); setDoc(f, text); lastText[f.doc] = text;
     try { SRC.st[f.doc] = await stampOf(f.doc); } catch (_) {}
     docEdit = null; updateCards(); renderPanel('none');
-    toast(SRC.gh ? 'اتحفظ العقد على GitHub. هيظهر للزوار خلال دقيقة أو اتنين.' : 'اتحفظ العقد.', 'ok');
+    toast(!SRC.gh ? 'اتحفظ العقد.' : (await bell(sha, [f.doc])) ? 'اتحفظ العقد على GitHub، وظهر عند الكل.' : 'اتحفظ العقد على GitHub. التحديث اللحظي مش شغال دلوقتي، فهيظهر للزوار خلال دقيقة أو اتنين.', 'ok');
    } catch (e) { toast(errMsg(e), 'bad'); }
    finally { busy = false; }
    break;
@@ -1143,7 +1208,7 @@ document.addEventListener('keydown', ev => {
 new ResizeObserver(() => { if (!userZoomed) fit(false); else setVB(); }).observe($('.boardWrap'));
 MOB.addEventListener('change', () => { if (!MOB.matches) { panel.classList.remove('open'); sheet = false; } syncNav(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
-const pollMs = () => 1000 * ((CFG.pollSeconds || {})[localEdit() ? 'local' : 'web'] || (localEdit() ? 3.5 : 60));
+const pollMs = () => { const P = CFG.pollSeconds || {}; return 1000 * (localEdit() ? P.local || 3.5 : LIVE.on ? P.liveOn || 300 : P.web || 20); };
 (function loop() { setTimeout(async () => { try { await poll(); } catch (_) {} loop(); }, pollMs()); })();
 
 (async () => {
@@ -1158,6 +1223,7 @@ const pollMs = () => 1000 * ((CFG.pollSeconds || {})[localEdit() ? 'local' : 'we
  applyMembers(defList()); applyColors(); renderPanel('none'); renderSrc();
  await detectSource();
  await loadAll();
+ liveConnect();
  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { measure(); buildSubs(); buildLinks(); });
  if (!pr.seen) { toast(MOB.matches ? 'قرّب بإصبعين لرؤية الأسماء، واسحب أي عضو لتحريكه.' : 'اسحب الأعضاء لتحريكهم، واستخدم عجلة الفأرة للتكبير.'); savePrefs(); }
 })();
