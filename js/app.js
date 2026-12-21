@@ -30,9 +30,12 @@ const IC = {
  search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>',
  arrow: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
+ auto: '<path d="M12 3.5l1.9 4.6 4.6 1.9-4.6 1.9L12 16.5l-1.9-4.6L5.5 10l4.6-1.9z"/><path d="M18.5 15.5l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z"/>',
 };
 const ic = n => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${IC[n] || ''}</svg>`;
-const sample = t => t === 'data'
+const sample = t => t === 'free'
+ ? '<svg class="ls" viewBox="0 0 30 12" aria-hidden="true"><path d="M2 6H24" style="stroke:var(--mute);stroke-width:1.7"/><path d="M22 2.6 29 6 22 9.4z" style="fill:var(--mute)"/></svg>'
+ : t === 'data'
  ? '<svg class="ls" viewBox="0 0 30 12" aria-hidden="true"><path d="M2 6H23" style="stroke:var(--d);stroke-opacity:.4;stroke-width:2"/><path d="M3 6H21" style="stroke:var(--d);stroke-width:3.6;stroke-linecap:round;stroke-dasharray:.1 6;fill:none"/><path d="M20 1.5 29 6 20 10.5 22.4 6z" style="fill:var(--d)"/></svg>'
  : t === 'ctrl'
  ? '<svg class="ls" viewBox="0 0 30 12" aria-hidden="true"><path d="M6 6H26" style="stroke:var(--c);stroke-width:2.2"/><path d="M5.5 2 9.5 6 5.5 10 1.5 6z" style="fill:var(--c)"/><path d="M18 2.2 22 6 18 9.8M22.5 2.2 26.5 6 22.5 9.8" style="fill:none;stroke:var(--c);stroke-width:2;stroke-linecap:round;stroke-linejoin:round"/></svg>'
@@ -61,12 +64,17 @@ const IF = (CFG.contracts || []).map(c => {
 });
 const IFby = Object.fromEntries(IF.map(f => [f.id, f]));
 const TY = CFG.linkTypes;
+/* «بدون نوع»: خط حر رفيع. علاقة لسه مش في العقد، أو جوه نفس التخصص. */
+const FREE = { ar: 'بدون نوع', d: 'خط رفيع محايد: علاقة حرة لسه مش في العقد، أو جوه نفس التخصص.' };
+const TYX = t => TY[t] || FREE;
+const okType = t => !!TY[t] || t === 'free';
+const tyVar = t => t === 'data' ? '--d' : t === 'ctrl' ? '--c' : t === 'phys' ? '--p' : '--mute';
 const defList = () => (CFG.fallbackMembers || []).map(([name, track, group]) => ({ name, raw: name, track, group: String(group), subtrack: '', task: '', notes: '' }));
 
 /* ================= الحالة ================= */
 let members = [], byName = {}, BASE = {}, TEAM_META = null;
 let pos = {}, links = [], edits = {};
-let mode = 'move', ty = 'data', linkSrc = null, sel = null, hov = null;
+let mode = 'move', ty = 'auto', linkSrc = null, sel = null, hov = null;
 let tab = 'members', detail = null, sheet = false, q = '', fT = '';
 let showNames = true, theme = '', boardDirty = false, busy = false;
 const LS = 'mech27.v2', LP = 'mech27.prefs';
@@ -121,7 +129,12 @@ function buildCards() {
   g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDoc(f.id); } });
  });
 }
-function updateCards() { IF.forEach(f => { const d = DOCS[f.id]; f.dot.setAttribute('class', 'cdot ' + (d && d.ok ? 'k-' + stOf(d.meta.status)[1] : 'k-none')); }); }
+function updateCards() {
+ IF.forEach(f => { const d = DOCS[f.id]; f.dot.setAttribute('class', 'cdot ' + (d && d.ok ? 'k-' + stOf(d.meta.status)[1] : 'k-none')); });
+ // العقود اتغيّرت: نعيد قراءة جداول الاتجاهات، وحالة كل سهم معاها
+ RULES = IF.flatMap(f => (DOCS[f.id] && DOCS[f.id].ok && DOCS[f.id].rows) || []);
+ buildLinks();
+}
 
 /* ---------- الأعضاء ---------- */
 let E = {};
@@ -165,24 +178,192 @@ function placeNode(n) {
 
 /* ---------- الخطوط ---------- */
 let LE = [];
+/* ---------- العقد ← الخطوط ----------
+   جداول «ما يتبادله الطرفان» في ملفات العقد (أعمدة: الاتجاه، والكمية أو الإشارة، والنوع)
+   بتتحول لقواعد: {from, to, q, type, doc}. منها بنقترح نوع السهم وكمياته، ومنها حالته. */
+let RULES = [];
+const TYPE_AR = { 'حركة': 'phys', 'تحكم': 'ctrl', 'بيانات': 'data' };
+const cell = s => String(s || '').replace(/\*\*|`/g, '').trim();
+function mdTables(src) {
+ const L = src.replace(/\r/g, '').split('\n'), out = [];
+ const isRow = l => /^\s*\|.*\|\s*$/.test(l), row = s => s.trim().replace(/^\||\|$/g, '').split('|').map(cell);
+ for (let i = 0; i < L.length; i++) {
+  if (!(isRow(L[i]) && i + 1 < L.length && /^\s*\|?\s*:?-{2,}/.test(L[i + 1]))) continue;
+  const H = row(L[i]), rows = []; i += 2;
+  while (i < L.length && isRow(L[i])) rows.push(row(L[i++]));
+  out.push({ H, rows }); i--;
+ }
+ return out;
+}
+function parseRules(id, body) {
+ const out = [];
+ for (const t of mdTables(body)) {
+  const iD = t.H.indexOf('الاتجاه'), iQ = t.H.findIndex(h => h === 'الكمية' || h === 'الإشارة'), iT = t.H.indexOf('النوع');
+  if (iD < 0 || iQ < 0) continue;
+  for (const r of t.rows) {
+   const m = (r[iD] || '').match(/\b(SWC|MDF|HWA)\s*(?:→|->|⟶)\s*(SWC|MDF|HWA)\b/i), q = r[iQ] || '';
+   if (!m || !q || /^[—–-]+$/.test(q)) continue;
+   const tv = iT >= 0 ? (r[iT] || '').trim() : '', type = TYPE_AR[tv] || (TY[tv] ? tv : null);
+   out.push({ from: m[1].toUpperCase(), to: m[2].toUpperCase(), q, type, doc: id });
+  }
+ }
+ return out;
+}
+const pairRows = (a, b) => RULES.filter(r => r.from === a && r.to === b && r.type);
+const splitLabel = s => String(s || '').split(/\s*·\s*/).map(x => x.trim()).filter(Boolean);
+const docTitle = id => (DOCS[id] && DOCS[id].ok && DOCS[id].meta.title) || (IFby[id] || {}).t || id;
+/* حالة السهم: ok = في عقد معتمد (1.0) · draft = في عقد مسودة أو قيد المراجعة (0.72) · free = حر (0.42) */
+function linkStatus(l) {
+ const A = byName[l.a], B = byName[l.b];
+ if (!A || !B) return { lv: 'free', why: '' };
+ if (A.track === B.track) return { lv: 'free', why: 'داخل نفس التخصص' };
+ if (l.t === 'free') return { lv: 'free', why: 'خط حر من غير نوع' };
+ const rows = pairRows(A.track, B.track).filter(r => r.type === l.t);
+ if (!rows.length) return { lv: 'free', why: 'لا يطابق أي صف في العقد', diff: true };
+ const tk = splitLabel(l.label), hit = rows.filter(r => tk.includes(r.q)), use = hit.length ? hit : rows.slice(0, 1);
+ const d = DOCS[use[0].doc], st = stOf(d && d.ok ? d.meta.status : 'draft');
+ return { lv: st[1] === 'ok' ? 'ok' : 'draft', st: st[0], doc: use[0].doc, qs: use.map(r => r.q), guess: !hit.length };
+}
+function statusText(l, s = linkStatus(l)) {
+ if (s.lv === 'free') return s.diff ? 'مختلف عن العقد: لا يطابق أي صف في العقد' : `خط حر${s.why ? ': ' + s.why : ''}`;
+ return `${s.lv === 'ok' ? 'معتمد' : 'في العقد'}: «${docTitle(s.doc)}»${s.guess ? '' : ' · ' + s.qs.join(' · ')} (${s.st})`;
+}
+/* موضع الوسم على المنحنى: t على طول الخط، وd إزاحة عمودية بالبكسل */
+const LPT = [.08, .92], LPD = 160;
+const qPt = (g, t) => { const u = 1 - t; return [u * u * g.S[0] + 2 * u * t * g.C[0] + t * t * g.T[0], u * u * g.S[1] + 2 * u * t * g.C[1] + t * t * g.T[1]]; };
+const qNorm = (g, t) => { const dx = 2 * (1 - t) * (g.C[0] - g.S[0]) + 2 * t * (g.T[0] - g.C[0]), dy = 2 * (1 - t) * (g.C[1] - g.S[1]) + 2 * t * (g.T[1] - g.C[1]), L = Math.hypot(dx, dy) || 1; return [-dy / L, dx / L]; };
+function labelXY(l, g) { const lp = l.labelPos || { t: .5, d: 0 }, p = qPt(g, lp.t), n = qNorm(g, lp.t); return [p[0] + n[0] * lp.d, p[1] + n[1] * lp.d]; }
+function cleanLP(lp) {
+ if (!lp || typeof lp !== 'object' || !isFinite(lp.t) || !isFinite(lp.d)) return undefined;
+ const t = clamp(+lp.t, LPT[0], LPT[1]), d = clamp(+lp.d, -LPD, LPD);
+ return Math.abs(t - .5) < .005 && Math.abs(d) < .5 ? undefined : { t: Math.round(t * 1000) / 1000, d: Math.round(d) };
+}
 function buildLinks(newK) {
  const L = $('#lnk'); L.innerHTML = ''; LE = [];
+ const ed = !viewOnly();
  links.forEach((l, k) => {
-  const g = mk('g', { class: `lkg ${l.t}${k === newK ? ' new' : ''}` }, L), P = { g };
+  const s = linkStatus(l);
+  const g = mk('g', { class: `lkg ${l.t} lv-${s.lv}${k === newK ? ' new' : ''}` }, L), P = { g };
   if (l.t === 'data') { P.a = mk('path', { class: 'base', 'marker-end': 'url(#mD)' }, g); P.b = mk('path', { class: 'flow' }, g); }
   else if (l.t === 'ctrl') { P.a = mk('path', { class: 'main', 'marker-start': 'url(#mCs)', 'marker-end': 'url(#mCe)' }, g); }
-  else { P.a = mk('path', { class: 'rail', 'marker-end': 'url(#mP)' }, g); P.b = mk('path', { class: 'core' }, g); }
-  P.hit = mk('path', { class: 'lhit' }, g);
+  else if (l.t === 'phys') { P.a = mk('path', { class: 'rail', 'marker-end': 'url(#mP)' }, g); P.b = mk('path', { class: 'core' }, g); }
+  else { P.a = mk('path', { class: 'thin', 'marker-end': 'url(#mF)' }, g); }
+  const tip = `${TYX(l.t).ar}: من ${l.a} إلى ${l.b}${l.label ? ' — ' + l.label : ''}\n${statusText(l, s)}${ed ? '\nاضغط مرتين على الخط عشان تكتب عليه.' : ''}`;
+  P.hit = mk('path', { class: 'lhit', tabindex: '0', role: 'button', 'aria-label': tip }, g);
   P.lab = mk('g', { class: 'll' }, g); P.lr = mk('rect', { y: -11, height: 22, rx: 11 }, P.lab); P.lt = mk('text', { y: 4.5 }, P.lab);
   if (l.label) { P.lt.textContent = l.label; const w = (P.lt.getComputedTextLength && P.lt.getComputedTextLength()) || l.label.length * 7; P.lr.setAttribute('x', -w / 2 - 10); P.lr.setAttribute('width', w + 20); }
-  mk('title', null, g).textContent = `${TY[l.t].ar}: من ${l.a} إلى ${l.b}${l.label ? ' — ' + l.label : ''}`;
-  P.hit.addEventListener('pointerdown', ev => ev.stopPropagation());
-  P.hit.addEventListener('click', ev => { ev.stopPropagation(); select({ k: 'l', id: k }); });
-  P.hit.addEventListener('pointerenter', () => { if (!drag) { hov = { k: 'l', id: k }; applyFocus(); } });
-  P.hit.addEventListener('pointerleave', () => { if (hov && hov.k === 'l') { hov = null; applyFocus(); } });
+  mk('title', null, g).textContent = tip;
+  P.hit.addEventListener('pointerdown', ev => { ev.stopPropagation(); tapAt = { x: ev.clientX, y: ev.clientY, pt: ev.pointerType }; });
+  P.hit.addEventListener('click', ev => { ev.stopPropagation(); if (ptrs.size || (tapAt && Math.hypot(ev.clientX - tapAt.x, ev.clientY - tapAt.y) > 12)) return; linkTap(k); });
+  P.hit.addEventListener('keydown', ev => {
+   if (ev.key === 'F2' || ((ev.key === 'Enter' || ev.key === ' ') && sel && sel.k === 'l' && sel.id === k)) { ev.preventDefault(); ev.stopPropagation(); if (ed) openLabelEditor(k); }
+   else if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); select({ k: 'l', id: k }); }
+  });
+  P.lab.addEventListener('pointerdown', ev => labDown(ev, k));
+  [P.hit, P.lab].forEach(el => {
+   el.addEventListener('pointerenter', () => { if (!drag) { hov = { k: 'l', id: k }; applyFocus(); } });
+   el.addEventListener('pointerleave', () => { if (hov && hov.k === 'l') { hov = null; applyFocus(); } });
+  });
   LE[k] = P;
  });
  updateLinks(); updSel(); applyFocus();
+ if (CH) { if (!links[CH.k]) closeChooser(); else renderChooser(); }
+}
+/* ---------- نقرة ونقرتين على السهم ---------- */
+let tapAt = null, lastTap = { k: -1, t: 0 }, tapT = 0;
+function linkTap(k) {
+ const now = performance.now(), dbl = lastTap.k === k && now - lastTap.t < 420;
+ lastTap = dbl ? { k: -1, t: 0 } : { k, t: now }; clearTimeout(tapT);
+ if (dbl && !viewOnly()) { openLabelEditor(k); return; }
+ // على الموبايل بنستنى لحظة: لو جت نقرة تانية يبقى تعديل الوسم، مش فتح اللوح
+ if (tapAt && tapAt.pt === 'touch' && MOB.matches && !viewOnly()) tapT = setTimeout(() => select({ k: 'l', id: k }), 300);
+ else select({ k: 'l', id: k });
+}
+function labDown(ev, k) {
+ if (viewOnly() || ev.button > 0 || ptrs.size) return; ev.stopPropagation(); ev.preventDefault();
+ tapAt = { x: ev.clientX, y: ev.clientY, pt: ev.pointerType };
+ drag = { kind: 'lab', k, id: ev.pointerId, cx: ev.clientX, cy: ev.clientY, start: toSvg(ev), moved: false };
+ try { bd.setPointerCapture(ev.pointerId); } catch (_) {}
+}
+function dragLabel(k, q) {
+ const l = links[k], P = LE[k]; if (!l || !P || !P.geo) return;
+ let bt = .5, bd2 = Infinity;
+ for (let i = 0; i <= 84; i++) { const t = LPT[0] + (LPT[1] - LPT[0]) * i / 84, p = qPt(P.geo, t), d2 = (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2; if (d2 < bd2) { bd2 = d2; bt = t; } }
+ const p = qPt(P.geo, bt), n = qNorm(P.geo, bt);
+ l.labelPos = cleanLP({ t: bt, d: (q[0] - p[0]) * n[0] + (q[1] - p[1]) * n[1] });
+ if (!l.labelPos) delete l.labelPos;
+ schedule();
+}
+/* ---------- طبقات HTML فوق الخريطة (اختيار الكميات، وتعديل الوسم، والدليل) ---------- */
+const wrap = $('.boardWrap');
+function toWrap(p) { const s = bd.createSVGPoint(); s.x = p[0]; s.y = p[1]; const c = s.matrixTransform(bd.getScreenCTM()), r = wrap.getBoundingClientRect(); return [c.x - r.left, c.y - r.top]; }
+let CH = null, LED = null;
+function closeChooser() { if (CH) { CH.el.remove(); CH = null; } }
+function openChooser(k) {
+ closeChooser(); const el = document.createElement('div'); el.className = 'qch'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'كميات من العقد');
+ wrap.appendChild(el); CH = { k, el };
+ el.addEventListener('pointerdown', ev => ev.stopPropagation());
+ el.addEventListener('click', ev => {
+  const b = ev.target.closest('[data-q],[data-x]'); if (!b || !CH) return;
+  if (b.dataset.x != null) { closeChooser(); return; }
+  pickQ(CH.k, b.dataset.q, b.dataset.qt);
+ });
+ renderChooser();
+}
+function qChips(l, rows) {
+ const tk = splitLabel(l.label);
+ return rows.map(r => `<button class="chip qc${r.type === l.t && tk.includes(r.q) ? ' on' : ''}${r.type !== l.t ? ' oth' : ''}" data-q="${esc(r.q)}" data-qt="${r.type}" dir="auto" title="${esc(TYX(r.type).ar)}"><i class="qd" style="background:var(${tyVar(r.type)})"></i>${esc(r.q)}</button>`).join('');
+}
+function renderChooser() {
+ if (!CH) return; const l = links[CH.k], A = l && byName[l.a], B = l && byName[l.b];
+ const rows = A && B ? pairRows(A.track, B.track) : [];
+ if (!rows.length || viewOnly()) { closeChooser(); return; }
+ CH.el.innerHTML = `<div class="qh"><span>من العقد <b>${A.track} → ${B.track}</b>: اختار اللي هيتبعت (اختياري)</span><button class="x" data-x aria-label="إغلاق">${ic('close')}</button></div><div class="chips">${qChips(l, rows)}</div>`;
+ placeOverlays();
+}
+function pickQ(k, q, t) {
+ const l = links[k]; if (!l || viewOnly() || !okType(t)) return;
+ const A = byName[l.a], B = byName[l.b]; if (!A || !B) return;
+ const rows = pairRows(A.track, B.track), all = new Set(rows.map(r => r.q));
+ let tk = splitLabel(l.label);
+ if (l.t !== t) { l.t = t; tk = [q]; } else tk = tk.includes(q) ? tk.filter(x => x !== q) : [...tk, q];
+ l.label = [...rows.filter(r => r.type === t && tk.includes(r.q)).map(r => r.q), ...tk.filter(x => !all.has(x))].join(' · ').slice(0, 60);
+ buildLinks(); touch();
+ if (detail && detail.k === 'l' && detail.id === k) renderPanel('none');
+}
+function openLabelEditor(k) {
+ const l = links[k], P = LE[k]; if (viewOnly() || !l || !P || !P.geo) return;
+ clearTimeout(tapT); closeChooser(); closeLED(false);
+ if (MOB.matches && sheet) closeSheet();
+ const inp = document.createElement('input');
+ inp.className = 'lbed'; inp.dir = 'auto'; inp.maxLength = 60; inp.value = l.label || ''; inp.enterKeyHint = 'done';
+ inp.setAttribute('aria-label', 'الكلام اللي مكتوب على الخط'); inp.placeholder = 'اكتب على الخط';
+ wrap.appendChild(inp); LED = { k, el: inp, l };
+ placeOverlays(); inp.focus(); inp.select();
+ inp.addEventListener('pointerdown', ev => ev.stopPropagation());
+ inp.addEventListener('keydown', ev => {
+  if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); closeLED(true); }
+  else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeLED(false); }
+  else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') { ev.preventDefault(); ev.stopPropagation(); closeLED(true); save(); }
+ });
+ inp.addEventListener('blur', () => closeLED(true));
+}
+function closeLED(keep) {
+ if (!LED) return; const { el, l, k } = LED; LED = null;
+ if (keep && links[k] === l) {
+  const v = el.value.trim().slice(0, 60);
+  if (v !== (l.label || '')) { l.label = v; buildLinks(); touch(); if (detail && detail.k === 'l' && detail.id === k) renderPanel('none'); }
+ }
+ el.remove();
+}
+function placeOverlays() {
+ if (LED) { const P = LE[LED.k]; if (!P || !P.geo) closeLED(false); else { const [x, y] = toWrap(labelXY(LED.l, P.geo)); LED.el.style.left = x + 'px'; LED.el.style.top = y + 'px'; } }
+ if (CH) {
+  const P = LE[CH.k], l = links[CH.k]; if (!P || !P.geo || !l) return;
+  const [x, y] = toWrap(labelXY(l, P.geo)), W = wrap.clientWidth, H = wrap.clientHeight, w = CH.el.offsetWidth, h = CH.el.offsetHeight;
+  const top = y + 22 + h > H - 10 ? y - 22 - h : y + 22;
+  CH.el.style.left = clamp(x - w / 2, 8, Math.max(8, W - w - 8)) + 'px'; CH.el.style.top = clamp(top, 8, Math.max(8, H - h - 8)) + 'px';
+ }
 }
 function updateLinks() {
  const pairs = {};
@@ -199,13 +380,15 @@ function updateLinks() {
   const C = [(A[0] + B[0]) / 2 + nx * off * 2, (A[1] + B[1]) / 2 + ny * off * 2];
   const u1x = C[0] - A[0], u1y = C[1] - A[1], l1 = Math.hypot(u1x, u1y) || 1;
   const u2x = B[0] - C[0], u2y = B[1] - C[1], l2 = Math.hypot(u2x, u2y) || 1;
-  const ts = l.t === 'ctrl' ? 17 : 14, te = l.t === 'phys' ? 20 : 17;
+  const ts = l.t === 'ctrl' ? 17 : 14, te = l.t === 'phys' ? 20 : l.t === 'free' ? 15 : 17;
   const S = [A[0] + u1x / l1 * ts, A[1] + u1y / l1 * ts], T = [B[0] - u2x / l2 * te, B[1] - u2y / l2 * te];
   const dstr = `M${f1(S[0])} ${f1(S[1])}Q${f1(C[0])} ${f1(C[1])} ${f1(T[0])} ${f1(T[1])}`;
   P.a.setAttribute('d', dstr); if (P.b) P.b.setAttribute('d', dstr); P.hit.setAttribute('d', dstr);
-  if (l.label) { P.lab.style.display = ''; P.lab.setAttribute('transform', `translate(${f1(.25 * S[0] + .5 * C[0] + .25 * T[0])} ${f1(.25 * S[1] + .5 * C[1] + .25 * T[1])})`); }
+  P.geo = { S, C, T };
+  if (l.label) { const p = labelXY(l, P.geo); P.lab.style.display = ''; P.lab.setAttribute('transform', `translate(${f1(p[0])} ${f1(p[1])})`); }
   else P.lab.style.display = 'none';
  });
+ if (CH || LED) placeOverlays();
 }
 
 /* ---------- المسارات الفرعية ---------- */
@@ -297,6 +480,7 @@ function setVB() {
  bd.setAttribute('viewBox', `${vb.x.toFixed(2)} ${vb.y.toFixed(2)} ${vb.w.toFixed(2)} ${vb.h.toFixed(2)}`);
  const f = scale() < .45;
  if (f !== far) { far = f; bd.classList.toggle('far', far); for (const n in E) E[n].flip = null; schedule(); }
+ if (CH || LED) placeOverlays();
 }
 function zoomAt(p, k) { const nw = clamp(vb.w * k, 260, 4200); k = nw / vb.w; vb.x = p[0] - (p[0] - vb.x) * k; vb.y = p[1] - (p[1] - vb.y) * k; vb.w *= k; vb.h *= k; setVB(); }
 function animVB(t, ms = 340) {
@@ -353,6 +537,7 @@ bd.addEventListener('pointermove', ev => {
  if (drag.kind === 'node') { E[drag.n].g.classList.add('drag'); pos[drag.n] = clampP([drag.orig[0] + dx, drag.orig[1] + dy]); schedule(); }
  else if (drag.kind === 'sub') { SE[drag.s] && SE[drag.s].g.classList.add('drag'); for (const n in drag.orig) pos[n] = clampP([drag.orig[n][0] + dx, drag.orig[n][1] + dy]); schedule(); }
  else if (drag.kind === 'rub') { rubber(pos[drag.n], q); markTarget(nodeAt(ev), drag.n); }
+ else if (drag.kind === 'lab') { LE[drag.k] && LE[drag.k].g.classList.add('ldrag'); dragLabel(drag.k, q); }
 });
 function endPtr(ev) {
  ptrs.delete(ev.pointerId);
@@ -373,6 +558,7 @@ function endPtr(ev) {
   if (d.moved) { if (t && t !== d.n) addLink(d.n, t); setSrc(null); }
   else if (!cancel) pickLink(d.n);
  }
+ else if (d.kind === 'lab') { LE[d.k] && LE[d.k].g.classList.remove('ldrag'); if (d.moved) touch(); else if (!cancel) linkTap(d.k); }
  applyFocus();
 }
 bd.addEventListener('pointerup', endPtr);
@@ -382,7 +568,8 @@ const nodeAt = ev => { const el = document.elementFromPoint(ev.clientX, ev.clien
 let tgt = null;
 function markTarget(n, from) { if (n === from) n = null; if (tgt === n) return; if (tgt && E[tgt]) E[tgt].g.classList.remove('tgt'); tgt = n; if (n && E[n]) E[n].g.classList.add('tgt'); }
 const rub = $('#rub');
-function rubber(a, b) { if (!a) return; rub.setAttribute('d', `M${f1(a[0])} ${f1(a[1])}L${f1(b[0])} ${f1(b[1])}`); rub.style.stroke = `var(--${ty === 'data' ? 'd' : ty === 'ctrl' ? 'c' : 'p'})`; rub.classList.add('on'); }
+const rubVar = () => ty === 'auto' ? '--ink' : tyVar(ty);
+function rubber(a, b) { if (!a) return; rub.setAttribute('d', `M${f1(a[0])} ${f1(a[1])}L${f1(b[0])} ${f1(b[1])}`); rub.style.stroke = `var(${rubVar()})`; rub.classList.add('on'); }
 function setSrc(n) {
  if (linkSrc && E[linkSrc]) E[linkSrc].g.classList.remove('src');
  linkSrc = n;
@@ -394,15 +581,24 @@ function pickLink(n) {
  else if (linkSrc === n) { setSrc(null); toast('أُلغي اختيار المصدر.'); }
  else { addLink(linkSrc, n); setSrc(null); }
 }
+/* «تلقائي»: النوع بيتحدد من جدول العقد حسب تخصص الطرفين (من اللي بيدّي لـ اللي بياخد).
+   مفيش صف في العقد للاتجاه ده، أو الاتنين من نفس التخصص؟ خط حر. والنوع اللي بيتختار بإيدك من الشريط بيكسب. */
 function addLink(a, b) {
  if (viewOnly()) return;
- if (links.some(l => l.a === a && l.b === b && l.t === ty)) { toast('هذا الخط موجود بالفعل.'); return; }
- links.push({ a, b, t: ty, label: '' }); const k = links.length - 1;
+ const A = byName[a], B = byName[b];
+ let t = ty, rows = [];
+ if (t === 'auto') { rows = A && B && A.track !== B.track ? pairRows(A.track, B.track) : []; t = rows.length ? rows[0].type : 'free'; }
+ if (links.some(l => l.a === a && l.b === b && l.t === t)) { toast('هذا الخط موجود بالفعل.'); return; }
+ closeChooser();
+ links.push({ a, b, t, label: '' }); const k = links.length - 1;
  buildLinks(k); touch();
- toast(`خط ${TY[ty].ar}: من ${short(a)} إلى ${short(b)}`, 'ok');
+ const why = ty !== 'auto' || t !== 'free' ? '' : A && B && A.track === B.track ? ' (نفس التخصص)' : ' (مش في العقد)';
+ toast(`خط ${TYX(t).ar}${why}: من ${short(a)} إلى ${short(b)}`, 'ok');
  if (!MOB.matches) select({ k: 'l', id: k });
+ if (rows.length) openChooser(k);
 }
 function bgTap() {
+ if (CH || legOpen()) { closeChooser(); closeLegend(); return; }
  if (linkSrc) { setSrc(null); return; }
  if (sel || detail) select(null, 'bk');
  else if (MOB.matches && sheet) closeSheet();
@@ -566,7 +762,7 @@ function md(src) {
 const stOf = s => ({ draft: ['مسودة', 'draft'], 'in-review': ['قيد المراجعة', 'review'], review: ['قيد المراجعة', 'review'], approved: ['معتمد', 'ok'] })[String(s || 'draft').trim().toLowerCase()] || ['مسودة', 'draft'];
 const DOCS = {}, lastText = {};
 let docEdit = null; // id العقد اللي بيتعدّل دلوقتي
-function setDoc(f, raw) { const { meta, body } = frontMatter(raw); DOCS[f.id] = { ok: true, raw, meta, html: md(body.replace(/<!--[\s\S]*?-->/g, '')) }; }
+function setDoc(f, raw) { const { meta, body } = frontMatter(raw), b = body.replace(/<!--[\s\S]*?-->/g, ''); DOCS[f.id] = { ok: true, raw, meta, html: md(b), rows: parseRules(f.id, b) }; }
 async function loadDoc(f) {
  try { setDoc(f, await readText(f.doc)); }
  catch (e) { DOCS[f.id] = { ok: false, err: e.message }; }
@@ -673,29 +869,41 @@ async function ghConnect(g, remember, quiet = false) {
 function ghDisconnect() { SRC.gh = null; SRC.writable = false; ghForget(); }
 
 /* ---------- التحديث اللحظي (الجرس) ----------
-   بعد كل حفظ على GitHub، صفحة المحرر بتبعت على ntfy.sh رسالة فيها رقم الـ commit (sha)
-   وأسماء الملفات اللي اتغيّرت بس. كل صفحة مفتوحة سامعة، وبتجيب الملفات دي من
+   بعد كل حفظ على GitHub، صفحة المحرر بتبعت على Ably رسالة فيها رقم الـ commit (sha)
+   وأسماء الملفات اللي اتغيّرت بس. كل صفحة مفتوحة سامعة (بمفتاح استماع بس)، وبتجيب الملفات دي من
    raw.githubusercontent.com بالـ sha نفسه: عنوان مبيتغيرش، فمفيش نسخة قديمة في الـ cache،
-   ومش بيتحسب من حد الـ GitHub API. أي رسالة sha بتاعها مش في الريبو بتتجاهل. */
+   ومش بيتحسب من حد الـ GitHub API. الإرسال محتاج مفتاح Ably تاني موجود عند المحرر بس. */
+const ABLY = 'https://main.realtime.ably.net';
 const LIVE = { es: null, on: false, at: 0, boardAt: 0, seen: new Set(), q: [], run: false };
-const liveCfg = () => { const c = CFG.live || {}; return c.ntfy && c.topic ? c : null; };
+const liveCfg = () => { const c = CFG.live || {}; return c.listenKey && c.channel ? c : null; };
 const liveRepo = () => { const g = SRC.gh || ghGuess(); return g.owner && g.repo ? g : null; };
 const liveOK = () => !!liveCfg() && !!liveRepo() && SRC.mode === 'http' && !localEdit()
  && (/\.github\.io$/i.test(location.hostname) || !!(CFG.github || {}).owner);
 const rawUrl = (g, sha, p) => `${(CFG.live || {}).raw || 'https://raw.githubusercontent.com'}/${encodeURIComponent(g.owner)}/${encodeURIComponent(g.repo)}/${sha}/`
  + [g.dir, p].join('/').split('/').filter(Boolean).map(encodeURIComponent).join('/');
 async function bell(sha, paths) {
- const c = liveCfg(); if (!c || !SRC.gh || !sha) return false;
- try { const r = await fetch(`${c.ntfy}/${encodeURIComponent(c.topic)}`, { method: 'POST', body: JSON.stringify({ sha, paths, savedAt: Date.now() }) }); return r.ok; }
- catch (_) { return false; }
+ const c = liveCfg(), key = SRC.gh && SRC.gh.bell; if (!c || !key || !sha) return false;
+ try {
+  const r = await fetch(`${c.ably || ABLY}/channels/${encodeURIComponent(c.channel)}/messages`, {
+   method: 'POST', headers: { Authorization: 'Basic ' + btoa(key), 'Content-Type': 'application/json' },
+   body: JSON.stringify({ name: 'commit', clientId: 'editor', data: JSON.stringify({ sha, paths, savedAt: Date.now() }) }),
+  });
+  return r.ok;
+ } catch (_) { return false; }
 }
 function liveConnect() {
  if (LIVE.es || !liveOK() || !window.EventSource) return;
  const c = liveCfg();
- const es = LIVE.es = new EventSource(`${c.ntfy}/${encodeURIComponent(c.topic)}/sse?since=10m`);
+ const url = `${c.ably || ABLY}/event-stream?v=1.2&enveloped=false&channels=${encodeURIComponent('[?rewind=10]' + c.channel)}&key=${encodeURIComponent(c.listenKey)}&clientId=visitor`; // Ably بيرفض المستمع من غير اسم (40161)
+ const es = LIVE.es = new EventSource(url);
  es.onopen = () => { if (!LIVE.on) { LIVE.on = true; renderSrc(); } };
  es.onerror = () => { if (LIVE.on) { LIVE.on = false; renderSrc(); } };
- es.onmessage = e => { let j; try { j = JSON.parse(e.data); } catch (_) { return; } if (j && j.event === 'message' && j.message) { LIVE.q.push(j.message); liveDrain(); } };
+ es.onmessage = e => {
+  let m; try { m = JSON.parse(e.data); } catch (_) { return; }
+  if (m && m.data && typeof m.data === 'object' && 'channel' in m.data) m = m.data; // لو الرسالة جاية في «ظرف»
+  const d = m && m.data; if (d == null) return;
+  LIVE.q.push(typeof d === 'string' ? d : JSON.stringify(d)); liveDrain();
+ };
 }
 async function liveDrain() {
  if (LIVE.run) return; LIVE.run = true;
@@ -788,9 +996,12 @@ function saveLocal(mtime = Date.now()) { try { localStorage.setItem(LS, JSON.str
 function touch(board = true) { if (viewOnly()) return; if (board) boardDirty = true; clearTimeout(touch.t); touch.t = setTimeout(() => saveLocal(), 250); renderSrc(); }
 function boardObj(savedAt) {
  const positions = {}; members.forEach(m => { if (pos[m.name]) positions[m.raw || m.name] = pos[m.name].map(v => Math.round(v)); });
- return { version: 1, savedAt, note: 'يكتب هذا الملفَّ تطبيقُ الخريطة: مواضع الأعضاء والخطوط بينهم. لا حاجة إلى تعديله يدويًّا.', positions, links: links.map(l => ({ from: l.a, to: l.b, type: l.t, label: l.label || '' })) };
+ return { version: 1, savedAt, note: 'يكتب هذا الملفَّ تطبيقُ الخريطة: مواضع الأعضاء والخطوط بينهم. لا حاجة إلى تعديله يدويًّا.', positions, links: links.map(l => { const lp = cleanLP(l.labelPos); return { from: l.a, to: l.b, type: l.t, label: l.label || '', ...(lp ? { labelPos: lp } : {}) }; }) };
 }
-function applyBoard(b) { LIVE.boardAt = Math.max(LIVE.boardAt, b.savedAt || 0); pos = { ...(b.positions || {}) }; links = (b.links || []).map(l => ({ a: l.from, b: l.to, t: TY[l.type] ? l.type : 'data', label: l.label || '' })); }
+/* الملفات القديمة (من غير labelPos أو من غير type) بتتقري زي ما هي */
+const linkIn = (a, b, t, label, labelPos) => { const lp = cleanLP(labelPos), l = { a, b, t: okType(t) ? t : 'data', label: label || '' }; if (lp) l.labelPos = lp; return l; };
+const localLinks = arr => (arr || []).filter(l => l && okType(l.t)).map(l => linkIn(l.a, l.b, l.t, l.label, l.labelPos));
+function applyBoard(b) { LIVE.boardAt = Math.max(LIVE.boardAt, b.savedAt || 0); pos = { ...(b.positions || {}) }; closeChooser(); closeLED(false); links = (b.links || []).map(l => linkIn(l.from, l.to, l.type, l.label, l.labelPos)); }
 function applyMembers(list) {
  BASE = {}; list.forEach(m => BASE[m.name] = { ...m });
  members = list.map(m => ({ ...m, ...(edits[m.name] || {}) }));
@@ -811,7 +1022,7 @@ async function loadAll() {
  const local = viewOnly() ? null : loadLocal(); // الزائر بيشوف المنشور بس
  const useBoard = board && (!local || (board.savedAt || 0) >= (local.mtime || 0));
  if (useBoard) { applyBoard(board); boardDirty = false; }
- else if (local) { pos = local.pos || {}; links = (local.links || []).filter(l => TY[l.t]); boardDirty = SRC.mode !== 'embedded'; }
+ else if (local) { pos = local.pos || {}; links = localLinks(local.links); boardDirty = SRC.mode !== 'embedded'; }
  else { pos = {}; links = []; boardDirty = false; }
  edits = (local && local.edits) || {};
  TEAM_META = team ? team.meta : null;
@@ -889,7 +1100,7 @@ function updateHeader() {
  $('#sub').textContent = `الأعضاء ${members.length} — SWC ${c.SWC} · MDF ${c.MDF} · HWA ${c.HWA}${ns ? ` · مسارات فرعية ${ns}` : ''}`;
 }
 function srcInfo() {
- if (SRC.gh) return ['live', 'وضع التعديل', `متصل بـ GitHub (${SRC.gh.owner}/${SRC.gh.repo} · ${SRC.gh.branch}). كل حفظ بيتسجّل في الريبو، و${LIVE.on ? 'بيظهر عند كل اللي فاتحين الموقع في ثانية أو اتنين' : 'بيظهر للزوار خلال دقيقة أو اتنين (التحديث اللحظي مش متصل دلوقتي)'}.`];
+ if (SRC.gh) return ['live', 'وضع التعديل', `متصل بـ GitHub (${SRC.gh.owner}/${SRC.gh.repo} · ${SRC.gh.branch}). كل حفظ بيتسجّل في الريبو، و${LIVE.on && SRC.gh.bell ? 'بيظهر عند كل اللي فاتحين الموقع في ثانية أو اتنين' : SRC.gh.bell ? 'بيظهر للزوار خلال دقيقة أو اتنين (التحديث اللحظي مش متصل دلوقتي)' : 'بيظهر للزوار خلال دقيقة أو اتنين (مفيش مفتاح جرس، فالتحديث اللحظي مش شغال)'}.`];
  if (SRC.mode === 'http') return SRC.writable ? ['live', 'خادم محلي', 'مربوط عبر الخادم المحلي: القراءة والحفظ مباشرة في ملفات المشروع، وتُحدَّث الخريطة تلقائيًّا عند تعديل الملفات.'] : LIVE.on ? ['live', 'مباشر', 'وضع المشاهدة (مباشر): أي تعديل بيتحفظ بيظهر عندك لوحده في ثانية أو اتنين. تقدر تحرّك الأعضاء عشان تستكشف، بس ده مش بيتحفظ.'] : ['', 'مشاهدة', 'وضع المشاهدة: بتشوف آخر نسخة منشورة، وبتتحدّث لوحدها كل 20 ثانية تقريبًا. تقدر تحرّك الأعضاء عشان تستكشف، بس ده مش بيتحفظ.'];
  if (SRC.mode === 'dir') return ['live', SRC.dirName, `مربوط بمجلد «${SRC.dirName}»: القراءة والحفظ مباشرة، وتُحدَّث الخريطة تلقائيًّا عند تعديل الملفات.`];
  if (SRC.mode === 'files') return ['warn', 'قراءة فقط', `مقروء من مجلد «${SRC.dirName}» للقراءة فقط في هذا المتصفح: يُحفظ ما تغيّره بتنزيل الملفات.`];
@@ -938,7 +1149,19 @@ function contractView() {
  ${IF.map(f => { const d = DOCS[f.id], st = d && d.ok ? stOf(d.meta.status) : null, mt = d && d.ok ? d.meta : {};
   return `<button class="dc" data-doc="${f.id}">${st ? `<span class="st ${st[1]}">${st[0]}</span>` : '<span class="st none">غير مربوط</span>'}<b>${esc(f.t)}</b><small>${esc(f.s)}</small><p>${f.f.map(esc).join('<br>')}</p><span class="meta">${st ? `الإصدار ${esc(mt.version || '—')} · آخر تحديث ${esc(mt.updated || '—')} · المراجعون ${(Array.isArray(mt.reviewers) ? mt.reviewers.length : 0)}` : esc(f.doc)}</span></button>`; }).join('')}`;
 }
-function legendHTML() { return Object.keys(TY).map(t => `<div class="lg">${sample(t)}<div><b>${TY[t].ar}</b><span>${TY[t].d}</span></div></div>`).join(''); }
+const OPS = [['ok', 'واضح تمامًا', 'مطابق لصف في عقد «معتمد».'], ['draft', 'باهت شوية', 'مطابق لصف في عقد لسه «مسودة» أو «قيد المراجعة».'], ['free', 'باهت', 'حر: مش في العقد، أو نوعه مختلف عن العقد، أو جوه نفس التخصص.']];
+function legendHTML() {
+ return `${[...Object.keys(TY), 'free'].map(t => `<div class="lg">${sample(t)}<div><b>${TYX(t).ar}</b><span>${TYX(t).d}</span></div></div>`).join('')}
+ <h4 class="lgh">الشفافية = الحالة</h4>
+ ${OPS.map(([k, a, b]) => `<div class="lg lvs lv-${k}">${sample('ctrl')}<div><b>${a}</b><span>${b}</span></div></div>`).join('')}
+ <p class="hint">في وضع التعديل: اضغط مرتين على أي خط عشان تكتب عليه، واسحب الكلام لأي مكان فاضي.</p>`;
+}
+/* ---------- دليل الخطوط (زر «؟») ---------- */
+const leg = $('#legpop'), legOpen = () => !leg.hidden;
+function openLegend() { closeChooser(); leg.innerHTML = `<div class="pbar"><h2>دليل الخطوط</h2><button class="ib" data-x aria-label="إغلاق">${ic('close')}</button></div>${legendHTML()}`; leg.style.top = ($('.tbar').offsetHeight + 20) + 'px'; leg.hidden = false; $('#zHelp').setAttribute('aria-expanded', 'true'); }
+function closeLegend() { if (!leg.hidden) { leg.hidden = true; $('#zHelp').setAttribute('aria-expanded', 'false'); } }
+leg.addEventListener('pointerdown', ev => ev.stopPropagation());
+leg.addEventListener('click', ev => { if (ev.target.closest('[data-x]')) closeLegend(); });
 function toolsView() {
  const [cls, , long] = srcInfo(), n = editCount();
  const canLink = SRC.mode !== 'http';
@@ -962,6 +1185,7 @@ function toolsView() {
   <p class="hint">للي عنده صلاحية على ريبو الموقع بس. كل حفظ بيتسجّل في GitHub على طول. محتاج مفتاح <b>fine-grained token</b> لريبو الموقع ده لوحده، بصلاحية <b>Contents: Read and write</b>، ومدته قصيرة.</p>
   <label class="fld"><span>الريبو (owner/repo)</span><input id="ghRepo" dir="ltr" value="${esc(g.owner && g.repo ? `${g.owner}/${g.repo}` : '')}" placeholder="username/repo" autocomplete="off" spellcheck="false"></label>
   <label class="fld"><span>المفتاح (token)</span><input id="ghTok" type="password" dir="ltr" placeholder="github_pat_…" autocomplete="off" spellcheck="false"></label>
+  ${liveCfg() ? `<label class="fld"><span>مفتاح الجرس (Ably publish): اختياري، عشان التعديل يظهر عند الكل في ثانية</span><input id="ghBell" type="password" dir="ltr" placeholder="xxxx.yyyy:zzzz" autocomplete="off" spellcheck="false"></label>` : ''}
   <label class="ckb"><input type="checkbox" id="ghRem"><span>افتكرني على الجهاز ده (ماتعلّمش عليها في جهاز حد تاني)</span></label>
   <div class="row wrap"><button class="btn pri grow" data-act="ghOn">${ic('save')}دخول وضع التعديل</button><a class="btn grow" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">${ic('link')}إنشاء مفتاح</a></div>
  </section>` : ''}`;
@@ -991,7 +1215,7 @@ function memberView(n) {
  const c = rgb(tint(pos[n] || [0, 0], m.track));
  const out = links.map((l, k) => ({ l, k })).filter(x => x.l.a === n), inn = links.map((l, k) => ({ l, k })).filter(x => x.l.b === n);
  const ed = edits[n] ? Object.keys(edits[n]).length : 0, ro = viewOnly();
- const li = (x, dirTxt, other) => `<button class="mi" data-l="${x.k}">${sample(x.l.t)}<span class="mt"><b>${dirTxt} ${esc(other)}</b><small>${TY[x.l.t].ar}${x.l.label ? ' · ' + esc(x.l.label) : ''}</small></span></button>`;
+ const li = (x, dirTxt, other) => `<button class="mi" data-l="${x.k}">${sample(x.l.t)}<span class="mt"><b>${dirTxt} ${esc(other)}</b><small>${TYX(x.l.t).ar}${x.l.label ? ' · ' + esc(x.l.label) : ''}</small></span></button>`;
  return `${bar('عضو', true)}
  <div class="hero"><i class="av" style="--c:${c}"></i><div><h2>${esc(m.name)}</h2><p><span class="tk ${m.track}">${m.track}</span>${esc(Z[m.track].ar)}${m.group ? ` · المجموعة ${esc(m.group)}` : ''}</p></div></div>
  ${ro ? `${m.subtrack ? `<div class="fld"><span>المسار الفرعي</span><div class="rov">${esc(m.subtrack)}</div></div>` : ''}
@@ -1010,15 +1234,21 @@ function linkView(k) {
  const l = links[k]; if (!l) return `${bar('خط', true)}<div class="empty">حُذف هذا الخط.</div>`;
  const head = `${bar('خط', true)}
  <div class="lkhead"><button class="who" data-n="${esc(l.a)}">${esc(l.a)}</button><span class="mute">${ic('arrow')}</span><button class="who" data-n="${esc(l.b)}">${esc(l.b)}</button></div>
- <p class="hint">من المصدر (يمينًا) إلى المستقبِل (يسارًا).</p>`;
- if (viewOnly()) return `${head}
- <div class="lg">${sample(l.t)}<div><b>${TY[l.t].ar}</b><span>${TY[l.t].d}</span></div></div>
- ${l.label ? `<div class="fld"><span>الوسم</span><div class="rov">${esc(l.label)}</div></div>` : ''}`;
- return `${head}
- <div class="seg3" role="group" aria-label="نوع الخط">${Object.keys(TY).map(t => `<button data-type="${t}" class="${l.t === t ? 'on' : ''}">${sample(t)}${TY[t].ar}</button>`).join('')}</div>
- <p class="hint">${TY[l.t].d}</p>
- <label class="fld"><span>الوسم (اختياري)</span><input id="fLabel" value="${esc(l.label)}" placeholder="مثل rpm أو PWM أو torque" autocomplete="off" enterkeyhint="done"></label>
- <div class="row wrap"><button class="btn grow" data-act="swap">${ic('swap')}عكس الاتجاه</button><button class="btn danger grow" data-act="del">${ic('trash')}حذف الخط</button></div>`;
+ <p class="hint">من اللي بيدّي (يمينًا) لـ اللي بياخد (يسارًا).</p>`;
+ const s = linkStatus(l), A = byName[l.a], B = byName[l.b];
+ const stBox = `<div class="lst lv-${s.lv}"><span class="lsw">${sample(l.t)}</span><div><b>${s.lv === 'ok' ? 'معتمد في العقد' : s.lv === 'draft' ? `في العقد (${esc(s.st)})` : s.diff ? 'مختلف عن العقد' : 'خط حر'}</b>
+  <span>${s.lv === 'free' ? esc(s.why || '') : `${s.guess ? 'نفس النوع والاتجاه في' : `يطابق «${esc(s.qs.join(' · '))}» في`} <button class="lnkb" data-doc="${s.doc}">${esc(docTitle(s.doc))}</button>`}</span></div></div>`;
+ if (viewOnly()) return `${head}${stBox}
+ <div class="lg">${sample(l.t)}<div><b>${TYX(l.t).ar}</b><span>${TYX(l.t).d}</span></div></div>
+ ${l.label ? `<div class="fld"><span>الكلام اللي على الخط</span><div class="rov">${esc(l.label)}</div></div>` : ''}`;
+ const rows = A && B ? pairRows(A.track, B.track) : [];
+ return `${head}${stBox}
+ <div class="seg3" role="group" aria-label="نوع الخط">${[...Object.keys(TY), 'free'].map(t => `<button data-type="${t}" class="${l.t === t ? 'on' : ''}">${sample(t)}${TYX(t).ar}</button>`).join('')}</div>
+ <p class="hint">${TYX(l.t).d}</p>
+ ${rows.length ? `<div class="fld"><span>من العقد (${A.track} → ${B.track}): اضغط على اللي بيتبعت</span><div class="chips" style="margin-top:0">${qChips(l, rows)}</div></div>` : ''}
+ <label class="fld"><span>الكلام اللي على الخط (اختياري)</span><input id="fLabel" value="${esc(l.label)}" maxlength="60" dir="auto" placeholder="مثل rpm أو PWM أو torque" autocomplete="off" enterkeyhint="done"></label>
+ <p class="hint">أو اضغط مرتين على الخط نفسه واكتب عليه. وتقدر تسحب الكلام لأي مكان فاضي جنب الخط.</p>
+ <div class="row wrap"><button class="btn grow" data-act="swap">${ic('swap')}عكس الاتجاه</button>${l.labelPos ? `<button class="btn grow" data-act="lpReset">${ic('refresh')}رجّع الكلام لنص الخط</button>` : ''}<button class="btn danger grow" data-act="del">${ic('trash')}حذف الخط</button></div>`;
 }
 function subView(s) {
  const S = SE[s]; if (!S) return `${bar('مسار فرعي', true)}<div class="empty">لم يعد هذا المسار الفرعي موجودًا.</div>`;
@@ -1059,10 +1289,11 @@ function fixDocLinks() {
 
 /* أحداث اللوح (تفويض واحد) */
 pv.addEventListener('click', ev => {
- const b = ev.target.closest('[data-act],[data-doc],[data-n],[data-l],[data-s],[data-type],[data-f],[data-theme]'); if (!b) return;
+ const b = ev.target.closest('[data-act],[data-doc],[data-n],[data-l],[data-s],[data-type],[data-f],[data-theme],[data-q]'); if (!b) return;
  if (b.tagName === 'A') ev.preventDefault();
  const d = b.dataset;
  if (d.act) return act(d.act, b);
+ if (d.q != null) { if (detail && detail.k === 'l') pickQ(detail.id, d.q, d.qt); return; }
  if (d.doc) return openDoc(d.doc);
  if (d.n) { select({ k: 'm', id: d.n }); centerOn(d.n); return; }
  if (d.l != null) return select({ k: 'l', id: +d.l });
@@ -1088,7 +1319,7 @@ pv.addEventListener('change', ev => {
 });
 pv.addEventListener('keydown', ev => {
  if (ev.key !== 'Enter' || ev.target.tagName !== 'INPUT' || ev.target.id === 'q') return;
- if (ev.target.id === 'ghTok' || ev.target.id === 'ghRepo') { const b = $('[data-act="ghOn"]', pv); if (b && !b.disabled) act('ghOn', b); }
+ if (ev.target.id === 'ghTok' || ev.target.id === 'ghRepo' || ev.target.id === 'ghBell') { const b = $('[data-act="ghOn"]', pv); if (b && !b.disabled) act('ghOn', b); }
  else ev.target.blur();
 });
 let armT = 0;
@@ -1099,7 +1330,8 @@ async function act(a, b) {
   case 'startLink': setMode('link'); setSrc(detail.id); if (MOB.matches) closeSheet(); toast('اختر العضو المستقبِل، أو اسحب منه إليه.'); break;
   case 'center': if (MOB.matches) closeSheet(); centerOn(detail.id); break;
   case 'swap': { const l = links[detail.id]; if (l) { [l.a, l.b] = [l.b, l.a]; buildLinks(); touch(); renderPanel('none'); } break; }
-  case 'del': links.splice(detail.id, 1); buildLinks(); touch(); toast('حُذف الخط.'); select(null, 'bk'); break;
+  case 'del': closeChooser(); closeLED(false); links.splice(detail.id, 1); buildLinks(); touch(); toast('حُذف الخط.'); select(null, 'bk'); break;
+  case 'lpReset': { const l = links[detail.id]; if (l) { delete l.labelPos; buildLinks(); touch(); renderPanel('none'); } break; }
   case 'link': linkFolder(); break;
   case 'relink': relink(); break;
   case 'reload': await loadAll(); toast('أُعيدت قراءة الملفات.', 'ok'); break;
@@ -1111,16 +1343,16 @@ async function act(a, b) {
   case 'fit': if (MOB.matches) closeSheet(); fit(); break;
   case 'clear':
    if (!b.classList.contains('arm')) { b.classList.add('arm'); b.lastChild.textContent = 'اضغط مرة أخرى للتأكيد'; clearTimeout(armT); armT = setTimeout(() => { if (b.isConnected) renderPanel('none'); }, 3000); break; }
-   links = []; buildLinks(); touch(); toast('مُسحت كل الخطوط.'); renderPanel('none'); break;
+   closeChooser(); closeLED(false); links = []; buildLinks(); touch(); toast('مُسحت كل الخطوط.'); renderPanel('none'); break;
   case 'copy': try { await navigator.clipboard.writeText(b.dataset.path); toast('نُسخ مسار الملف.', 'ok'); } catch (_) { toast(b.dataset.path); } break;
   case 'ghOn': {
-   const rp = ($('#ghRepo').value || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$|\/+$/g, ''), tok = ($('#ghTok').value || '').trim();
+   const rp = ($('#ghRepo').value || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$|\/+$/g, ''), tok = ($('#ghTok').value || '').trim(), bellKey = (($('#ghBell') || {}).value || '').trim();
    const [owner, repo] = rp.split('/');
    if (!owner || !repo) { toast('اكتب الريبو بالشكل ده: username/repo', 'bad'); break; }
    if (!tok) { toast('اكتب المفتاح (token) الأول.', 'bad'); break; }
    const c = CFG.github || {};
    b.disabled = true; toast('بتأكد من المفتاح…');
-   try { await ghConnect({ owner, repo, branch: c.branch || '', dir: c.dir || '', token: tok }, $('#ghRem').checked); await loadAll(); toast('دخلت وضع التعديل. كل حفظ هيتسجّل على GitHub.', 'ok'); }
+   try { await ghConnect({ owner, repo, branch: c.branch || '', dir: c.dir || '', token: tok, ...(bellKey ? { bell: bellKey } : {}) }, $('#ghRem').checked); await loadAll(); toast('دخلت وضع التعديل. كل حفظ هيتسجّل على GitHub.', 'ok'); }
    catch (e) { toast(e.message || String(e), 'bad'); if (b.isConnected) b.disabled = false; }
    break;
   }
@@ -1173,14 +1405,17 @@ function setMode(m) {
 }
 $('#mMove').onclick = () => setMode('move');
 $('#mLink').onclick = () => { setMode('link'); toast('وضع الربط: اسحب من عضو إلى آخر، أو اضغط المصدر ثم المستقبِل.'); };
-$('#types').innerHTML = Object.keys(TY).map(t => `<button class="tb${t === ty ? ' on' : ''}" data-ty="${t}" aria-pressed="${t === ty}" title="${TY[t].ar}: ${TY[t].d}" aria-label="${TY[t].ar}">${sample(t)}<span class="tx">${TY[t].ar}</span></button>`).join('');
-$$('#types [data-ty]').forEach(b => b.onclick = () => { ty = b.dataset.ty; $$('#types [data-ty]').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); }); if (mode !== 'link') setMode('link'); if (linkSrc) rub.style.stroke = `var(--${ty === 'data' ? 'd' : ty === 'ctrl' ? 'c' : 'p'})`; });
+$('#types').innerHTML = `<button class="tb${ty === 'auto' ? ' on' : ''}" data-ty="auto" aria-pressed="${ty === 'auto'}" title="تلقائي: النوع بيتحدد من العقد حسب تخصص الطرفين، والعقد بيقترح الكميات" aria-label="تلقائي">${ic('auto')}<span class="tx">تلقائي</span></button>`
+ + Object.keys(TY).map(t => `<button class="tb${t === ty ? ' on' : ''}" data-ty="${t}" aria-pressed="${t === ty}" title="${TY[t].ar}: ${TY[t].d}" aria-label="${TY[t].ar}">${sample(t)}<span class="tx">${TY[t].ar}</span></button>`).join('');
+$$('#types [data-ty]').forEach(b => b.onclick = () => { ty = b.dataset.ty; $$('#types [data-ty]').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); }); if (mode !== 'link') setMode('link'); if (linkSrc) rub.style.stroke = `var(${rubVar()})`; });
+$('#zHelp').onclick = () => legOpen() ? closeLegend() : openLegend();
 $('#zIn').onclick = () => zoomBtn(.75); $('#zOut').onclick = () => zoomBtn(1.33); $('#zFit').onclick = () => fit();
 $('#hSrc').onclick = () => { tab = 'tools'; detail = null; renderPanel(); if (MOB.matches) openSheet(); };
 $('#hSave').onclick = () => save();
 
 /* ================= التفضيلات والسمة ================= */
-function savePrefs() { try { localStorage.setItem(LP, JSON.stringify({ names: showNames, theme, seen: true })); } catch (_) {} }
+let legSeen = false;
+function savePrefs() { try { localStorage.setItem(LP, JSON.stringify({ names: showNames, theme, seen: true, leg: legSeen })); } catch (_) {} }
 function readPrefs() { try { return JSON.parse(localStorage.getItem(LP) || '{}'); } catch (_) { return {}; } }
 function setTheme(t) {
  theme = t; if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
@@ -1197,7 +1432,9 @@ document.addEventListener('keydown', ev => {
  const typing = /INPUT|TEXTAREA/.test((document.activeElement || {}).tagName || '');
  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') { ev.preventDefault(); save(); return; }
  if (typing) return;
- if (ev.key === 'Escape') { if (linkSrc) setSrc(null); else if (detail) select(null, 'bk'); else if (sheet) closeSheet(); }
+ const onBoard = !document.activeElement || document.activeElement === document.body || bd.contains(document.activeElement);
+ if (ev.key === 'Escape') { if (CH) closeChooser(); else if (legOpen()) closeLegend(); else if (linkSrc) setSrc(null); else if (detail) select(null, 'bk'); else if (sheet) closeSheet(); }
+ else if ((ev.key === 'F2' || ev.key === 'Enter') && onBoard && sel && sel.k === 'l' && !viewOnly()) { ev.preventDefault(); openLabelEditor(sel.id); }
  else if (ev.key === '+' || ev.key === '=') zoomBtn(.8);
  else if (ev.key === '-') zoomBtn(1.25);
  else if (ev.key === '0') fit();
@@ -1213,18 +1450,19 @@ const pollMs = () => { const P = CFG.pollSeconds || {}; return 1000 * (localEdit
 
 (async () => {
  fillIcons();
- const pr = readPrefs(); showNames = pr.names !== false; theme = pr.theme || '';
+ const pr = readPrefs(); showNames = pr.names !== false; theme = pr.theme || ''; legSeen = !!pr.leg;
  if (theme) document.documentElement.dataset.theme = theme;
  bd.classList.toggle('nolb', !showNames);
  readColors(); buildZones(); buildCards(); fit(false);
  // المسودة المحلية تظهر فورًا بس على جهازك (ملف أو localhost)، مش لزوار الموقع
  const onDevice = !/^https?:$/.test(location.protocol) || /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
- const local = onDevice && !hasSeed ? loadLocal() : null; if (local) { pos = local.pos || {}; links = (local.links || []).filter(l => TY[l.t]); edits = local.edits || {}; }
+ const local = onDevice && !hasSeed ? loadLocal() : null; if (local) { pos = local.pos || {}; links = localLinks(local.links); edits = local.edits || {}; }
  applyMembers(defList()); applyColors(); renderPanel('none'); renderSrc();
  await detectSource();
  await loadAll();
  liveConnect();
  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { measure(); buildSubs(); buildLinks(); });
  if (!pr.seen) { toast(MOB.matches ? 'قرّب بإصبعين لرؤية الأسماء، واسحب أي عضو لتحريكه.' : 'اسحب الأعضاء لتحريكهم، واستخدم عجلة الفأرة للتكبير.'); savePrefs(); }
+ if (!legSeen) { legSeen = true; savePrefs(); openLegend(); } // دليل الخطوط بيظهر أول زيارة بس، وبعدها من زر «؟»
 })();
 })();

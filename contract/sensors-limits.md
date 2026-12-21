@@ -14,13 +14,13 @@ reviewers: []
 
 ## 1. ما يتبادله الطرفان
 
-| الاتجاه | الكمية | الوحدة | ملاحظات |
-|---|---|---|---|
-| MDF → SWC | position | — | |
-| MDF → SWC | detect | 0 / 1 | |
-| MDF → SWC | torque limit | N·m | |
-| SWC → MDF | energy per pulse | J | |
-| SWC → MDF | η (الكفاءة) | % | |
+| الاتجاه | الكمية | النوع | الوحدة | ملاحظات |
+|---|---|---|---|---|
+| MDF → SWC | position | بيانات | — | |
+| MDF → SWC | detect | بيانات | 0 / 1 | |
+| MDF → SWC | torque limit | بيانات | N·m | |
+| SWC → MDF | energy per pulse | بيانات | J | |
+| SWC → MDF | η (الكفاءة) | بيانات | % | |
 
 ## 2. الحساسات
 

@@ -6,8 +6,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f6f3ec" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#11151b" media="(prefers-color-scheme: dark)">
-<title>Mechatronics ’27 — خريطة الفريق والعقد</title>
-<meta name="description" content="خريطة تفاعلية لفريق Mechatronics ’27: ثلاث دوائر متقاطعة للتخصصات، وأعضاء قابلون للسحب، وخطوط تمثل تدفق البيانات والتحكم والحركة، ومسارات فرعية، وعقود Markdown عند التقاطعات.">
+<title>فريق مختبر ديكستر — خريطة الفريق والعقد (Mechatronics ’27)</title>
+<meta name="description" content="خريطة تفاعلية لفريق مختبر ديكستر (Mechatronics ’27): ثلاث دوائر متقاطعة للتخصصات، وأعضاء قابلون للسحب، وخطوط تمثل تدفق البيانات والتحكم والحركة، ومسارات فرعية، وعقود Markdown عند التقاطعات.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap">
@@ -17,7 +17,7 @@
 <div class="app">
  <header class="top">
   <div class="brand">
-   <h1>Mechatronics ’27</h1>
+   <h1>فريق مختبر ديكستر <small>Mechatronics ’27</small></h1>
    <p id="sub">خريطة الفريق والعقد</p>
   </div>
   <div class="tops">
@@ -38,6 +38,7 @@
      <button class="tb icon zout" id="zOut" aria-label="تصغير" title="تصغير"><span data-ic="minus"></span></button>
      <button class="tb icon zin" id="zIn" aria-label="تكبير" title="تكبير"><span data-ic="plus"></span></button>
      <button class="tb icon" id="zFit" aria-label="ملاءمة الشاشة" title="ملاءمة الشاشة"><span data-ic="fit"></span></button>
+     <button class="tb icon qm" id="zHelp" aria-label="دليل الخطوط" title="دليل الخطوط: الأنواع والحالة" aria-expanded="false" aria-controls="legpop">؟</button>
     </div>
    </div>
 
@@ -59,10 +60,12 @@
      <marker id="mD" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="14" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto"><path class="mfD" d="M1 1.5 11 6 1 10.5 3.4 6z"/></marker>
      <marker id="mCs" viewBox="0 0 12 12" refX="6" refY="6" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto"><path class="mfC" d="M6 1 11 6 6 11 1 6z"/></marker>
      <marker id="mCe" viewBox="0 0 16 14" refX="14" refY="7" markerWidth="18" markerHeight="16" markerUnits="userSpaceOnUse" orient="auto"><path class="msC" d="M2 2 8 7 2 12M8 2 14 7 8 12"/></marker>
+     <marker id="mF" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path class="mfF" d="M1 1.4 9.4 5 1 8.6z"/></marker>
      <marker id="mP" viewBox="0 0 16 16" refX="8" refY="8" markerWidth="17" markerHeight="17" markerUnits="userSpaceOnUse" orient="auto"><circle class="mpo" cx="8" cy="8" r="5.6"/><circle class="mpi" cx="8" cy="8" r="2"/></marker>
     </defs>
     <g id="zones"></g><g id="tt"></g><g id="spk"></g><g id="subs"></g><g id="cards"></g><g id="lnk"></g><path id="rub"/><g id="nodes"></g><g id="slbl"></g>
    </svg>
+   <div class="legpop" id="legpop" role="dialog" aria-label="دليل الخطوط" hidden></div>
    <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </section>
 
