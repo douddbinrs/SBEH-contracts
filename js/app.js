@@ -884,10 +884,12 @@ const rawUrl = (g, sha, p) => `${(CFG.live || {}).raw || 'https://raw.githubuser
 async function bell(sha, paths) {
  const c = liveCfg(), key = SRC.gh && SRC.gh.bell; if (!c || !key || !sha) return false;
  try {
-  const r = await fetch(`${c.ably || ABLY}/channels/${encodeURIComponent(c.channel)}/messages`, {
+  // clientId لازم يبقى في الرابط: Ably بيرفض الإرسال من غير اسم (40161)، واسمه جوه الرسالة مش كفاية
+  const r = await fetch(`${c.ably || ABLY}/channels/${encodeURIComponent(c.channel)}/messages?clientId=editor`, {
    method: 'POST', headers: { Authorization: 'Basic ' + btoa(key), 'Content-Type': 'application/json' },
-   body: JSON.stringify({ name: 'commit', clientId: 'editor', data: JSON.stringify({ sha, paths, savedAt: Date.now() }) }),
+   body: JSON.stringify({ name: 'commit', data: JSON.stringify({ sha, paths, savedAt: Date.now() }) }),
   });
+  if (!r.ok) console.warn('Ably bell', r.status, await r.text().catch(() => ''));
   return r.ok;
  } catch (_) { return false; }
 }
