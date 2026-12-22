@@ -899,7 +899,10 @@ function liveConnect() {
  const url = `${c.ably || ABLY}/event-stream?v=1.2&enveloped=false&channels=${encodeURIComponent('[?rewind=10]' + c.channel)}&key=${encodeURIComponent(c.listenKey)}&clientId=visitor`; // Ably بيرفض المستمع من غير اسم (40161)
  const es = LIVE.es = new EventSource(url);
  es.onopen = () => { if (!LIVE.on) { LIVE.on = true; renderSrc(); } };
- es.onerror = () => { if (LIVE.on) { LIVE.on = false; renderSrc(); } };
+ es.onerror = () => {
+  if (LIVE.on) { LIVE.on = false; renderSrc(); }
+  if (es.readyState === 2) setTimeout(() => { if (LIVE.es === es) { LIVE.es = null; liveConnect(); } }, 5000); // اتقفل خالص: نعيد بعد 5 ثواني
+ };
  es.onmessage = e => {
   let m; try { m = JSON.parse(e.data); } catch (_) { return; }
   if (m && m.data && typeof m.data === 'object' && 'channel' in m.data) m = m.data; // لو الرسالة جاية في «ظرف»
@@ -917,6 +920,20 @@ async function liveDrain() {
   }
  } finally { LIVE.run = false; }
 }
+/* الـ commit لسه معمول: raw.githubusercontent ممكن يرد 404 أول كام ثانية لحد ما يشوفه.
+   فبنحاول كذا مرة، وبعدين jsDelivr (نسخة من نفس الـ commit بالظبط) كاحتياطي. */
+async function liveFetch(g, sha, p) {
+ const jsd = `https://cdn.jsdelivr.net/gh/${encodeURIComponent(g.owner)}/${encodeURIComponent(g.repo)}@${sha}/`
+  + [g.dir, p].join('/').split('/').filter(Boolean).map(encodeURIComponent).join('/');
+ const waits = [0, 700, 1000, 1500, 2000, 3000];
+ for (let i = 0; i < waits.length; i++) {
+  if (waits[i]) await new Promise(r => setTimeout(r, waits[i]));
+  for (const u of i < 2 ? [rawUrl(g, sha, p)] : [rawUrl(g, sha, p), jsd]) {
+   try { const r = await fetch(u, { cache: 'no-store' }); if (r.ok) return await r.text(); } catch (_) {}
+  }
+ }
+ return null;
+}
 async function onBell(msg) {
  let d; try { d = JSON.parse(msg); } catch (_) { return; }
  const sha = String((d && d.sha) || '');
@@ -926,9 +943,9 @@ async function onBell(msg) {
  const g = liveRepo(); if (!paths.length || !g) return;
  const pre = {};
  for (const p of paths) { // كل الملفات لازم تيجي من الـ commit ده، وإلا الرسالة كلها تتجاهل
-  const r = await fetch(rawUrl(g, sha, p), { cache: 'no-store' });
-  if (!r.ok) return;
-  pre[p] = await r.text();
+  const t = await liveFetch(g, sha, p);
+  if (t == null) { LIVE.seen.delete(sha); return; }
+  pre[p] = t;
  }
  if (pre['data/board.json'] != null) { // نسخة أقدم من اللي معانا؟ (رسالة قديمة أو مزيفة)
   let b; try { b = JSON.parse(pre['data/board.json']); } catch (_) { return; }
@@ -1446,7 +1463,11 @@ document.addEventListener('keydown', ev => {
 /* ================= التشغيل ================= */
 new ResizeObserver(() => { if (!userZoomed) fit(false); else setVB(); }).observe($('.boardWrap'));
 MOB.addEventListener('change', () => { if (!MOB.matches) { panel.classList.remove('open'); sheet = false; } syncNav(); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+document.addEventListener('visibilitychange', () => { // الموبايل بيقفل الاتصال لما الشاشة تقفل: نرجّعه
+ if (document.hidden) return;
+ if (LIVE.es && LIVE.es.readyState === 2) { LIVE.es = null; LIVE.on = false; renderSrc(); }
+ liveConnect(); poll();
+});
 const pollMs = () => { const P = CFG.pollSeconds || {}; return 1000 * (localEdit() ? P.local || 3.5 : LIVE.on ? P.liveOn || 300 : P.web || 20); };
 (function loop() { setTimeout(async () => { try { await poll(); } catch (_) {} loop(); }, pollMs()); })();
 
