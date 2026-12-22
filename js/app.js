@@ -905,6 +905,9 @@ function liveConnect() {
  };
  es.onmessage = e => {
   let m; try { m = JSON.parse(e.data); } catch (_) { return; }
+  // enveloped=false: Ably بيبعت محتوى الرسالة نفسه ({sha, paths, savedAt}) من غير «ظرف»
+  if (typeof m === 'string') { LIVE.q.push(m); liveDrain(); return; }
+  if (m && typeof m === 'object' && m.sha) { LIVE.q.push(e.data); liveDrain(); return; }
   if (m && m.data && typeof m.data === 'object' && 'channel' in m.data) m = m.data; // لو الرسالة جاية في «ظرف»
   const d = m && m.data; if (d == null) return;
   LIVE.q.push(typeof d === 'string' ? d : JSON.stringify(d)); liveDrain();
