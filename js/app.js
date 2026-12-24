@@ -465,7 +465,7 @@ function updSel() {
  if (sel.k === 's' && SE[sel.id]) { SE[sel.id].g.classList.add('sel'); SE[sel.id].lab.classList.add('sel'); }
 }
 function select(s, dir = 'fw') {
- if (!s || s.k !== 'd' || s.id !== docEdit) docEdit = null;
+ if (docEdit && (!s || s.k !== 'd' || s.id !== docEdit)) { if (lpDirty()) { lpDraftNow(); toast('تعديلاتك على العقد ماتحفظتش، بس اتخزنت كمسودة على الجهاز ده. ارجع لـ «تعديل» وهتلاقيها.'); } docEdit = null; LPS = null; }
  sel = s && s.k !== 'd' ? s : null; detail = s;
  updSel(); applyFocus();
  if (MOB.matches) s ? openSheet() : closeSheet();
@@ -719,25 +719,48 @@ function frontMatter(raw) {
  }
  return { meta, body: raw.slice(m[0].length) };
 }
+/* [[ويكي لينك]]: لو اسمه عقد من عقود الموقع بيفتحه، وإلا بيتعرض كاسم ملاحظة في الـ Vault */
+function wikiDoc(t) {
+ const k = String(t).trim().toLowerCase().replace(/\.md$/, '');
+ const f = IF.find(x => x.doc.toLowerCase().replace(/\.md$/, '').split('/').pop() === k || String(x.t || '').toLowerCase() === k || x.id === k);
+ return f ? f.id : null;
+}
 function inline(s) {
  s = esc(s); const codes = [];
  s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
- s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, '$1<em>$2</em>');
+ s = s.replace(/%%[\s\S]*?%%/g, ''); // تعليق Obsidian: مبيظهرش
+ s = s.replace(/\[\[([^\]|#]+)(#[^\]|]*)?(?:\|([^\]]+))?\]\]/g, (_, t, h, a) => {
+  const id = wikiDoc(t), label = (a || t + (h || '')).trim();
+  return id ? `<a href="#" data-doc="${id}" class="wl">${label}</a>` : `<span class="wl miss" title="ملاحظة في الـ Vault (مش على الموقع)">${label}</span>`;
+ });
+ s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/__([^_]+)__/g, '<strong>$1</strong>')
+  .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, '$1<em>$2</em>').replace(/(^|[^_\w])_([^_\s][^_]*?)_(?!\w)/g, '$1<em>$2</em>');
+ s = s.replace(/==([^=\n]+)==/g, '<mark>$1</mark>').replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+ s = s.replace(/(^|\s)#([\p{L}\p{N}_/-]*[\p{L}_/-][\p{L}\p{N}_/-]*)/gu, '$1<span class="tag2">#$2</span>');
  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => { const safe = /^(https?:|#|\.{0,2}\/|[\w.-]+\.md)/i.test(u) ? u : '#'; return `<a href="${safe}" target="_blank" rel="noopener">${t}</a>`; });
  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
 }
+const CALLOUT = { note: ['ملاحظة', 'd'], info: ['معلومة', 'd'], todo: ['مهمة', 'd'], abstract: ['ملخص', 'swc'], summary: ['ملخص', 'swc'], tldr: ['ملخص', 'swc'],
+ tip: ['نصيحة', 'swc'], hint: ['نصيحة', 'swc'], important: ['مهم', 'swc'], success: ['تمام', 'ok'], check: ['تمام', 'ok'], done: ['خلص', 'ok'],
+ question: ['سؤال', 'warn'], help: ['سؤال', 'warn'], faq: ['سؤال', 'warn'], warning: ['تنبيه', 'mdf'], caution: ['تنبيه', 'mdf'], attention: ['تنبيه', 'mdf'],
+ failure: ['فشل', 'bad'], fail: ['فشل', 'bad'], missing: ['ناقص', 'bad'], danger: ['خطر', 'bad'], error: ['خطأ', 'bad'], bug: ['مشكلة', 'bad'],
+ example: ['مثال', 'hwa'], quote: ['اقتباس', 'mute'], cite: ['اقتباس', 'mute'] };
 function md(src) {
  const L = src.replace(/\r/g, '').split('\n'), out = [], para = []; let i = 0, m;
  const flush = () => { if (para.length) { out.push(`<p dir="auto">${inline(para.join(' '))}</p>`); para.length = 0; } };
  const isRow = l => /^\s*\|.*\|\s*$/.test(l);
  while (i < L.length) {
   const l = L[i];
+  if (/^\s*%%\s*$/.test(l)) { flush(); i++; while (i < L.length && !/^\s*%%\s*$/.test(L[i])) i++; i++; continue; }
   if (/^\s*```/.test(l)) { flush(); const buf = []; i++; while (i < L.length && !/^\s*```/.test(L[i])) buf.push(L[i++]); i++; out.push(`<pre dir="ltr"><code>${esc(buf.join('\n'))}</code></pre>`); continue; }
-  if ((m = l.match(/^(#{1,4})\s+(.*)$/))) { flush(); const n = m[1].length; out.push(`<h${n} dir="auto">${inline(m[2])}</h${n}>`); i++; continue; }
+  if ((m = l.match(/^(#{1,6})\s+(.*)$/))) { flush(); const n = m[1].length; out.push(`<h${n} dir="auto">${inline(m[2])}</h${n}>`); i++; continue; }
   if (/^\s*(-{3,}|\*{3,})\s*$/.test(l)) { flush(); out.push('<hr>'); i++; continue; }
-  if (/^\s*>/.test(l)) { flush(); const buf = []; while (i < L.length && /^\s*>/.test(L[i])) buf.push(L[i++].replace(/^\s*>\s?/, '')); out.push(`<blockquote>${md(buf.join('\n'))}</blockquote>`); continue; }
+  if (/^\s*>/.test(l)) { flush(); const buf = []; while (i < L.length && /^\s*>/.test(L[i])) buf.push(L[i++].replace(/^\s*>\s?/, '')); const co = buf[0].match(/^\[!([\w-]+)\]([+-]?)\s*(.*)$/);
+   if (co) { const k = co[1].toLowerCase(), C = CALLOUT[k] || [co[1], 'd'];
+    out.push(`<div class="callout c-${C[1]}" data-callout="${esc(k)}"><div class="co-t" dir="auto">${co[3] ? inline(co[3]) : C[0]}</div>${buf.length > 1 ? `<div class="co-b">${md(buf.slice(1).join('\n'))}</div>` : ''}</div>`); continue; }
+   out.push(`<blockquote>${md(buf.join('\n'))}</blockquote>`); continue; }
   if (isRow(l) && i + 1 < L.length && /^\s*\|?\s*:?-{2,}/.test(L[i + 1])) {
-   flush(); const row = s => s.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+   flush(); const row = s => s.trim().replace(/^\||(?<!\\)\|$/g, '').split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, '|'));
    const h = row(l); i += 2; const rows = []; while (i < L.length && isRow(L[i])) rows.push(row(L[i++]));
    out.push(`<div class="tbl"><table><thead><tr>${h.map(c => `<th dir="auto">${inline(c)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${h.map((_, j) => `<td dir="auto">${inline(r[j] || '')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
    continue;
@@ -746,7 +769,7 @@ function md(src) {
   if ((m = l.match(LI))) {
    flush(); const ordered = /\d/.test(m[2]), items = [];
    while (i < L.length && (m = L[i].match(LI))) {
-    const t = (m[3] || '').trim(); const cb = t.match(/^\[([ xX])\]\s+(.*)$/), ind = m[1].length >= 2 ? ' style="margin-inline-start:1.2em"' : '';
+    const t = (m[3] || '').trim(); const cb = t.match(/^\[([ xX/-])\]\s+(.*)$/), lv = Math.floor(m[1].replace(/\t/g, '    ').length / 2), ind = lv ? ` style="margin-inline-start:${(lv * 1.2).toFixed(1)}em"` : '';
     if (cb) items.push(`<li dir="auto" class="task"${ind}><span class="chk${cb[1] === ' ' ? '' : ' on'}" aria-hidden="true"></span><span>${inline(cb[2])}</span></li>`);
     else if (t) items.push(`<li dir="auto"${ind}>${inline(t)}</li>`);
     i++;
@@ -758,6 +781,206 @@ function md(src) {
   para.push(l.trim()); i++;
  }
  flush(); return out.join('');
+}
+/* ================= محرر العقود: معاينة حية (زي Live Preview في Obsidian) =================
+   العقد بيفضل معروض، والجزء (block) اللي بتضغط عليه بس هو اللي بيبان كـ Markdown وتكتب فيه.
+   أول ما تسيبه بيرجع يتعرض. النص بيتقسم لأجزاء من غير ما يضيع ولا حرف: كل جزء معاه الفراغ اللي بعده،
+   فلو جمعناهم تاني بيرجع الملف زي ما هو بالظبط. */
+let LPS = null; // { id, lead, blocks:[{src,gap}], active, mode:'lp'|'raw', rawText, raw0, crlf }
+const LP_LI = /^(\s*)([-*+]|\d+[.)])(\s+\[[ xX/-]\])?(\s+|$)/;
+function lpKind(l) {
+ if (/^\s*(```|~~~)/.test(l)) return 'fence';
+ if (/^\s*%%\s*$/.test(l)) return 'cmt2';
+ if (/^\s*<!--/.test(l)) return 'cmt';
+ if (/^#{1,6}\s/.test(l)) return 'h';
+ if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(l)) return 'hr';
+ if (/^\s*\|/.test(l)) return 'table';
+ if (/^\s*>/.test(l)) return 'quote';
+ if (LP_LI.test(l)) return 'list';
+ return 'p';
+}
+function lpSplit(raw) {
+ const L = raw.replace(/\r\n/g, '\n').split('\n'), blocks = [], blank = l => !l.trim();
+ let i = 0, lead = '';
+ const fm = L[0] === '---' ? L.findIndex((l, k) => k > 0 && /^---\s*$/.test(l)) : -1;
+ const starts = [];
+ if (fm > 0) { starts.push([0, fm + 1, 'fm']); i = fm + 1; }
+ while (i < L.length) {
+  if (blank(L[i])) { i++; continue; }
+  const k = lpKind(L[i]), a = i; i++;
+  if (k === 'fence') { const mk = L[a].trim().slice(0, 3); while (i < L.length && !L[i].trim().startsWith(mk)) i++; i = Math.min(i + 1, L.length); }
+  else if (k === 'cmt') { if (!/-->/.test(L[a])) { while (i < L.length && !/-->/.test(L[i])) i++; i = Math.min(i + 1, L.length); } }
+  else if (k === 'cmt2') { while (i < L.length && !/^\s*%%\s*$/.test(L[i])) i++; i = Math.min(i + 1, L.length); }
+  else if (k === 'table') while (i < L.length && /^\s*\|/.test(L[i])) i++;
+  else if (k === 'quote') while (i < L.length && /^\s*>/.test(L[i])) i++;
+  else if (k === 'list') while (i < L.length && !blank(L[i]) && (LP_LI.test(L[i]) || /^\s+\S/.test(L[i]))) i++;
+  else if (k === 'p') while (i < L.length && !blank(L[i]) && lpKind(L[i]) === 'p') i++;
+  starts.push([a, i, k]);
+ }
+ if (!starts.length) return { lead: L.join('\n'), blocks: [] };
+ lead = L.slice(0, starts[0][0]).map(l => l + '\n').join('');
+ starts.forEach(([a, b, k], j) => {
+  const c = j + 1 < starts.length ? starts[j + 1][0] : L.length;
+  blocks.push({ src: L.slice(a, b).join('\n'), gap: L.slice(b, c).map(l => '\n' + l).join('') + (c < L.length ? '\n' : ''), k });
+ });
+ return { lead, blocks };
+}
+const lpJoin = S => S.lead + S.blocks.map(b => b.src + b.gap).join('');
+function lpRaw() {
+ if (!LPS) return '';
+ let t = LPS.mode === 'raw' ? LPS.rawText : lpJoin(LPS);
+ return LPS.crlf ? t.replace(/\r?\n/g, '\r\n') : t;
+}
+const lpDirty = () => !!LPS && lpRaw() !== LPS.raw0;
+function lpStart(id) {
+ const raw = DOCS[id].raw; let text = raw, restored = '';
+ try { const d = JSON.parse(localStorage.getItem(LDK(id)) || 'null'); if (d && d.raw && d.raw !== raw) { text = d.raw; restored = d.base === raw ? 'ok' : 'stale'; } } catch (_) {}
+ const t = text.replace(/\r\n/g, '\n');
+ LPS = { id, ...lpSplit(t), active: -1, mode: 'lp', rawText: t, raw0: raw, crlf: /\r\n/.test(raw), restored };
+}
+function lpReflow() { // بعد ما تخرج من جزء: نقسّم من جديد (لو كتبت سطر فاضي، بيبقوا جزئين)
+ const S = lpSplit(lpJoin(LPS)); LPS.lead = S.lead; LPS.blocks = S.blocks;
+}
+function propsHTML(src) {
+ const { meta } = frontMatter(src + '\n');
+ const ks = Object.keys(meta);
+ if (!ks.length) return '<div class="props empty2">خصائص (فاضية)</div>';
+ return `<div class="props"><div class="pt">الخصائص</div>${ks.map(k => { const v = meta[k];
+  return `<div class="pr"><span class="pk" dir="ltr">${esc(k)}</span><span class="pv">${Array.isArray(v) ? v.map(x => `<span class="pc">${inline(x)}</span>`).join('') : k === 'status' ? `<span class="st ${stOf(v)[1]}">${stOf(v)[0]}</span>` : inline(String(v))}</span></div>`; }).join('')}</div>`;
+}
+function lpBlockHTML(b) {
+ if (b.k === 'fm') return propsHTML(b.src);
+ if (b.k === 'cmt' || b.k === 'cmt2') return '<div class="lpcmt">تعليق مخفي (مش بيظهر في العرض)</div>';
+ if (!b.src.trim()) return '<p class="lpph">اكتب هنا…</p>';
+ return md(b.src);
+}
+function lpMount() {
+ const box = $('#lp', pv); if (!box || !LPS) return;
+ if (LPS.mode === 'raw') {
+  box.innerHTML = `<textarea id="docTx" class="doctx" dir="auto" spellcheck="false"></textarea>`;
+  const tx = $('#docTx', box); tx.value = LPS.rawText;
+  tx.addEventListener('input', () => { LPS.rawText = tx.value; lpMark(); });
+  return;
+ }
+ box.innerHTML = LPS.blocks.map((b, i) => `<div class="lpb k-${b.k}" data-i="${i}">${lpBlockHTML(b)}</div>`).join('')
+  + '<button class="lpadd" type="button" data-lpadd="1">+ اضغط هنا عشان تكمّل كتابة في الآخر</button>';
+ if (LPS.active >= 0 && LPS.blocks[LPS.active]) lpEdit(LPS.active, LPS.caret ?? LPS.blocks[LPS.active].src.length);
+}
+/* المسودة: أي تعديل ماتحفظش بيتخزن على الجهاز ده، فلو قفلت اللوحة أو الصفحة مبيضيعش */
+const LDK = id => 'mech27.draft.' + id;
+function lpDraftNow() {
+ if (!LPS) return;
+ try { if (lpDirty()) localStorage.setItem(LDK(LPS.id), JSON.stringify({ raw: lpRaw(), base: LPS.raw0, at: Date.now() })); else localStorage.removeItem(LDK(LPS.id)); } catch (_) {}
+}
+function lpDraftDrop(id) { try { localStorage.removeItem(LDK(id)); } catch (_) {} }
+function lpMark() { const d = $('#lpDirty', pv); if (d) d.hidden = !lpDirty(); clearTimeout(lpMark.t); lpMark.t = setTimeout(lpDraftNow, 400); }
+function lpRenderBlock(i) {
+ const el = $(`#lp .lpb[data-i="${i}"]`, pv), b = LPS && LPS.blocks[i]; if (!el || !b) return;
+ el.classList.remove('on'); el.innerHTML = lpBlockHTML(b);
+}
+/* بيفتح جزء للكتابة، والمؤشر في المكان المطلوب */
+function lpEdit(i, caret) {
+ const b = LPS.blocks[i], el = $(`#lp .lpb[data-i="${i}"]`, pv); if (!b || !el) return;
+ if (LPS.active >= 0 && LPS.active !== i) { const prev = LPS.active; LPS.active = -1; lpRenderBlock(prev); }
+ LPS.active = i; el.classList.add('on');
+ const mono = /^(fm|fence|cmt|cmt2)$/.test(b.k), tbl = b.k === 'table'; // العربي في خط monospace بيتقطّع، فالجداول بالخط العادي
+ el.innerHTML = `<textarea class="lpta${mono ? ' mono' : ''}${tbl ? ' tbl' : ''}${b.k === 'h' ? ' hd h' + (b.src.match(/^#+/) || ['#'])[0].length : ''}" dir="auto" spellcheck="false" rows="1"${tbl ? ' wrap="off"' : ''}></textarea>`;
+ const ta = el.firstChild; ta.value = b.src;
+ const fit = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 2 + 'px'; };
+ fit(); ta.focus({ preventScroll: true });
+ const c = Math.max(0, Math.min(caret == null ? b.src.length : caret, b.src.length)); ta.setSelectionRange(c, c);
+ const r = ta.getBoundingClientRect(), pr = pv.getBoundingClientRect(); if (r.top < pr.top + 60 || r.bottom > pr.bottom - 20) ta.scrollIntoView({ block: 'nearest' });
+ ta.addEventListener('input', () => { b.src = ta.value; LPS.caret = ta.selectionStart; fit(); lpMark(); });
+ ta.addEventListener('keydown', ev => lpKey(ev, ta, i));
+ ta.addEventListener('blur', () => setTimeout(() => { // لو الفوكس راح لجزء تاني من نفس المحرر، lpEdit هيتصرف
+  if (!LPS || LPS.active !== i || (document.activeElement && document.activeElement.classList.contains('lpta'))) return;
+  lpLeave();
+ }, 0));
+}
+function lpLeave() {
+ if (!LPS || LPS.active < 0) return;
+ LPS.active = -1; LPS.caret = null; lpReflow(); lpMount(); lpMark();
+}
+const lineOf = (t, p) => t.slice(0, p).split('\n').length - 1;
+function lpKey(ev, ta, i) {
+ const v = ta.value, s = ta.selectionStart, e = ta.selectionEnd, lines = v.split('\n'), ln = lineOf(v, s), b = LPS.blocks[i];
+ const set = (val, c) => { ta.value = val; b.src = val; ta.setSelectionRange(c, c); ta.dispatchEvent(new Event('input')); };
+ if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); ta.blur(); return; }
+ if (ev.key === 'ArrowUp' && s === e && ln === 0 && i > 0) { ev.preventDefault(); lpGo(i - 1, 'end'); return; }
+ if (ev.key === 'ArrowDown' && s === e && ln === lines.length - 1 && i < LPS.blocks.length - 1) { ev.preventDefault(); lpGo(i + 1, 0); return; }
+ if (ev.key === 'Tab') { // مسافة البداية للقوايم
+  ev.preventDefault(); const st = v.lastIndexOf('\n', s - 1) + 1;
+  if (ev.shiftKey) { const m = v.slice(st).match(/^ {1,2}|^\t/); if (m) set(v.slice(0, st) + v.slice(st + m[0].length), Math.max(st, s - m[0].length)); }
+  else set(v.slice(0, st) + '  ' + v.slice(st), s + 2);
+  return;
+ }
+ if (ev.key === 'Backspace' && s === 0 && e === 0 && i > 0) { // في أول الجزء: يتدمج مع اللي قبله
+  ev.preventDefault(); const p = LPS.blocks[i - 1], at = p.src.length + (v ? 1 : 0);
+  p.src = v ? p.src + '\n' + v : p.src; LPS.blocks.splice(i, 1); LPS.active = -1; LPS.caret = at; lpReflow();
+  LPS.active = Math.max(0, Math.min(i - 1, LPS.blocks.length - 1)); lpMount(); lpMark(); return;
+ }
+ if (ev.key === 'Enter' && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && s === e) {
+  const cur = lines[ln], st = v.lastIndexOf('\n', s - 1) + 1, m = cur.match(LP_LI);
+  if (m && b.k === 'list') { // القايمة بتكمّل لوحدها، وسطر فاضي بيخرّجك منها
+   ev.preventDefault();
+   if (!cur.slice(m[0].length).trim()) { // بند فاضي: شيله واخرج
+    const before = v.slice(0, st).replace(/\n$/, ''), after = v.slice(st + cur.length).replace(/^\n/, '');
+    b.src = before + (after ? '\n' + after : ''); lpNewAfter(i, ''); return;
+   }
+   let mark = m[2]; if (/\d/.test(mark)) mark = (parseInt(mark, 10) + 1) + mark.slice(-1);
+   const ins = '\n' + m[1] + mark + (m[3] ? ' [ ]' : '') + ' ';
+   set(v.slice(0, s) + ins + v.slice(s), s + ins.length); return;
+  }
+  if (b.k === 'p' && s === v.length && /\n$/.test(v.slice(0, s)) ) { // Enter مرتين في آخر فقرة = فقرة جديدة
+   ev.preventDefault(); b.src = v.replace(/\n$/, ''); lpNewAfter(i, ''); return;
+  }
+  if (/^(h|hr|fm)$/.test(b.k) && s === v.length && (b.k !== 'fm')) { ev.preventDefault(); lpNewAfter(i, ''); return; }
+ }
+}
+function lpGo(i, caret) {
+ const n = LPS.blocks.length; if (i < 0 || i >= n) return;
+ const c = caret === 'end' ? LPS.blocks[i].src.length : caret;
+ lpEdit(i, c);
+}
+function lpNewAfter(i, src) {
+ const b = LPS.blocks[i];
+ const gap = b.gap; b.gap = '\n\n';
+ LPS.blocks.splice(i + 1, 0, { src, gap: i + 1 < LPS.blocks.length ? (gap.length >= 2 ? gap : '\n\n') : (gap || '\n'), k: 'p' });
+ LPS.active = -1; lpMount(); lpEdit(i + 1, src.length); lpMark();
+}
+/* مكان الضغطة في الكلام المعروض → مكانها في الـ Markdown (تقريبي، بيدوّر على نفس الحروف) */
+function lpCaretFromClick(ev, el, src) {
+ let node = null, off = 0;
+ if (document.caretRangeFromPoint) { const r = document.caretRangeFromPoint(ev.clientX, ev.clientY); if (r) { node = r.startContainer; off = r.startOffset; } }
+ else if (document.caretPositionFromPoint) { const p = document.caretPositionFromPoint(ev.clientX, ev.clientY); if (p) { node = p.offsetNode; off = p.offset; } }
+ if (!node || !el.contains(node)) return src.length;
+ const pre = document.createRange(); pre.selectNodeContents(el);
+ try { pre.setEnd(node, off); } catch (_) { return src.length; }
+ const t = pre.toString(), total = el.textContent.length || 1, want = t.length / total * src.length;
+ for (let n = Math.min(14, t.length); n >= 2; n--) {
+  const k = t.slice(-n); let best = -1, bd = Infinity, at = src.indexOf(k);
+  while (at >= 0) { const d = Math.abs(at + n - want); if (d < bd) { bd = d; best = at + n; } at = src.indexOf(k, at + 1); }
+  if (best >= 0) return best;
+ }
+ return Math.round(want);
+}
+function lpClick(ev) {
+ const box = ev.currentTarget; if (!LPS || LPS.mode === 'raw') return;
+ if (ev.target.closest('.lpta')) return;
+ const add = ev.target.closest('[data-lpadd]');
+ const a = ev.target.closest('a,[data-doc]');
+ if (a && (ev.ctrlKey || ev.metaKey)) return; // Ctrl+ضغطة = افتح اللينك
+ ev.stopPropagation(); ev.preventDefault();
+ if (add) { const n = LPS.blocks.length; if (n && !LPS.blocks[n - 1].src.trim()) { lpEdit(n - 1); return; } if (n) lpNewAfter(n - 1, ''); else { LPS.blocks.push({ src: '', gap: '\n', k: 'p' }); lpMount(); lpEdit(0); } return; }
+ const el = ev.target.closest('.lpb'); if (!el || !box.contains(el)) return;
+ const i = +el.dataset.i, b = LPS.blocks[i];
+ const chk = ev.target.closest('.chk');
+ if (chk && b.k === 'list') { // ضغطة على المربع: تعلّم/تشيل العلامة من غير ما تدخل في الكتابة
+  const all = $$('.chk', el), k = all.indexOf(chk); let n = -1;
+  b.src = b.src.split('\n').map(l => { const m = l.match(/^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX/-])(\].*)$/); if (!m) return l; n++; return n === k ? m[1] + (m[2] === ' ' ? 'x' : ' ') + m[3] : l; }).join('\n');
+  lpRenderBlock(i); lpMark(); return;
+ }
+ lpEdit(i, lpCaretFromClick(ev, el, b.src));
 }
 const stOf = s => ({ draft: ['مسودة', 'draft'], 'in-review': ['قيد المراجعة', 'review'], review: ['قيد المراجعة', 'review'], approved: ['معتمد', 'ok'] })[String(s || 'draft').trim().toLowerCase()] || ['مسودة', 'draft'];
 const DOCS = {}, lastText = {};
@@ -881,31 +1104,59 @@ const liveOK = () => !!liveCfg() && !!liveRepo() && SRC.mode === 'http' && !loca
  && (/\.github\.io$/i.test(location.hostname) || !!(CFG.github || {}).owner);
 const rawUrl = (g, sha, p) => `${(CFG.live || {}).raw || 'https://raw.githubusercontent.com'}/${encodeURIComponent(g.owner)}/${encodeURIComponent(g.repo)}/${sha}/`
  + [g.dir, p].join('/').split('/').filter(Boolean).map(encodeURIComponent).join('/');
-async function bell(sha, paths) {
- const c = liveCfg(), key = SRC.gh && SRC.gh.bell; if (!c || !key || !sha) return false;
+/* بيرجّع '' لو الجرس اتبعت، أو سبب مكتوب لو لأ (بيظهر في الرسالة ولوحة الأدوات) */
+const BELL_WHY = { 40101: 'المفتاح غلط', 40160: 'المفتاح مالوش صلاحية إرسال على القناة دي', 40161: 'Ably طالب اسم للمرسل', 40142: 'المفتاح اتلغى أو مدته خلصت', 42910: 'عدد الرسايل كتير', 40300: 'الحساب موقوف أو وصل الحد' };
+async function ablyPost(data) {
+ const c = liveCfg(), key = SRC.gh && SRC.gh.bell;
+ if (!c) return 'التحديث اللحظي مقفول في config.js';
+ if (!key) return 'مفيش مفتاح جرس';
  try {
   // clientId لازم يبقى في الرابط: Ably بيرفض الإرسال من غير اسم (40161)، واسمه جوه الرسالة مش كفاية
   const r = await fetch(`${c.ably || ABLY}/channels/${encodeURIComponent(c.channel)}/messages?clientId=editor`, {
    method: 'POST', headers: { Authorization: 'Basic ' + btoa(key), 'Content-Type': 'application/json' },
-   body: JSON.stringify({ name: 'commit', data: JSON.stringify({ sha, paths, savedAt: Date.now() }) }),
+   body: JSON.stringify({ name: 'commit', data: JSON.stringify(data) }),
   });
-  if (!r.ok) console.warn('Ably bell', r.status, await r.text().catch(() => ''));
-  return r.ok;
- } catch (_) { return false; }
+  if (r.ok) return '';
+  let code = 0; try { code = ((await r.json()).error || {}).code || 0; } catch (_) {}
+  console.warn('Ably bell', r.status, code);
+  return `Ably ${code || r.status}${BELL_WHY[code] ? ': ' + BELL_WHY[code] : ''}`;
+ } catch (_) { return 'الطلب اتمنع (النت، أو حاجب إعلانات زي Brave Shields أو uBlock)'; }
+}
+async function bell(sha, paths) {
+ if (!sha) return 'GitHub مرجّعش رقم الـ commit';
+ const why = await ablyPost({ sha, paths, savedAt: Date.now() });
+ LIVE.last = { at: Date.now(), why }; return why;
+}
+function bellToast(done, why) {
+ if (!why) { toast(`${done}، وظهر عند الكل.`, 'ok'); return; }
+ toast(`${done}. ${why === 'مفيش مفتاح جرس' ? 'مفيش مفتاح جرس' : 'الجرس مبعتش: ' + why}، فهيظهر للزوار خلال دقيقة تقريبًا.`, why === 'مفيش مفتاح جرس' ? 'ok' : 'bad');
+ if (tab === 'tools' && !detail) renderPanel('none');
+}
+/* «جرّب الجرس»: بيبعت رسالة اختبار (الزوار بيتجاهلوها) ويستنى يسمعها راجعة */
+async function bellTest() {
+ const n = Math.random().toString(36).slice(2, 10), t0 = performance.now();
+ if (!LIVE.on) return { ok: false, why: 'الصفحة دي مش سامعة على القناة (مش «مباشر»)، فمش هقدر أتأكد إن الرسالة وصلت.' + (LIVE.err ? ` (${LIVE.err})` : '') };
+ const heard = new Promise(res => { LIVE.ping = { n, res }; setTimeout(() => res(false), 6000); });
+ const why = await ablyPost({ ping: n });
+ if (why) { LIVE.ping = null; return { ok: false, why }; }
+ const ok = await heard; LIVE.ping = null;
+ return ok ? { ok: true, ms: Math.round(performance.now() - t0) } : { ok: false, why: 'Ably قبل الرسالة بس مرجعتش للصفحة خلال 6 ثواني.' };
 }
 function liveConnect() {
  if (LIVE.es || !liveOK() || !window.EventSource) return;
  const c = liveCfg();
  const url = `${c.ably || ABLY}/event-stream?v=1.2&enveloped=false&channels=${encodeURIComponent('[?rewind=10]' + c.channel)}&key=${encodeURIComponent(c.listenKey)}&clientId=visitor`; // Ably بيرفض المستمع من غير اسم (40161)
  const es = LIVE.es = new EventSource(url);
- es.onopen = () => { if (!LIVE.on) { LIVE.on = true; renderSrc(); } };
- es.onerror = () => {
+ es.onopen = () => { LIVE.err = ''; if (!LIVE.on) { LIVE.on = true; renderSrc(); } };
+ es.onerror = e => {
+  try { const x = JSON.parse(e.data || 'null'); if (x && x.code) LIVE.err = `Ably ${x.code}${BELL_WHY[x.code] ? ': ' + BELL_WHY[x.code] : ''}`; } catch (_) {}
   if (LIVE.on) { LIVE.on = false; renderSrc(); }
   if (es.readyState === 2) setTimeout(() => { if (LIVE.es === es) { LIVE.es = null; liveConnect(); } }, 5000); // اتقفل خالص: نعيد بعد 5 ثواني
  };
  es.onmessage = e => {
   let m; try { m = JSON.parse(e.data); } catch (_) { return; }
   // enveloped=false: Ably بيبعت محتوى الرسالة نفسه ({sha, paths, savedAt}) من غير «ظرف»
+  if (m && m.ping) { if (LIVE.ping && LIVE.ping.n === m.ping) LIVE.ping.res(true); return; } // رسالة «جرّب الجرس»
   if (typeof m === 'string') { LIVE.q.push(m); liveDrain(); return; }
   if (m && typeof m === 'object' && m.sha) { LIVE.q.push(e.data); liveDrain(); return; }
   if (m && m.data && typeof m.data === 'object' && 'channel' in m.data) m = m.data; // لو الرسالة جاية في «ظرف»
@@ -1079,7 +1330,7 @@ async function save() {
   LIVE.boardAt = Math.max(LIVE.boardAt, savedAt);
   boardDirty = false; saveLocal(savedAt);
   for (const p of ['data/team.csv', 'data/board.json']) { try { SRC.st[p] = await stampOf(p); } catch (_) {} }
-  toast(!SRC.gh ? 'حُفظت التغييرات في ملفات المشروع.' : (await bell(sha, wrote)) ? 'اتحفظ على GitHub، وظهر عند الكل.' : 'اتحفظ على GitHub. التحديث اللحظي مش شغال دلوقتي، فهيظهر للزوار خلال دقيقة أو اتنين.', 'ok');
+  if (!SRC.gh) toast('حُفظت التغييرات في ملفات المشروع.', 'ok'); else bellToast('اتحفظ على GitHub', await bell(sha, wrote));
  } catch (e) { toast(errMsg(e), 'bad'); }
  finally { busy = false; renderSrc(); if (!detail && tab === 'tools') renderPanel(); }
 }
@@ -1150,6 +1401,8 @@ function renderPanel(dir = 'fw') {
  pv.innerHTML = h; pv.scrollTop = keep;
  if (dir !== 'none') { pv.classList.remove('fw', 'bk'); void pv.offsetWidth; pv.classList.add(dir === 'bk' ? 'bk' : 'fw'); }
  fixDocLinks(); syncNav();
+ panel.classList.toggle('edit', !!docEdit);
+ if (docEdit && LPS) { const box = $('#lp', pv); if (box) { box.addEventListener('click', lpClick); lpMount(); } }
 }
 function membersView() {
  return `${bar(`الأعضاء <span class="cnt">${members.length}</span>`)}
@@ -1184,6 +1437,20 @@ function openLegend() { closeChooser(); leg.innerHTML = `<div class="pbar"><h2>�
 function closeLegend() { if (!leg.hidden) { leg.hidden = true; $('#zHelp').setAttribute('aria-expanded', 'false'); } }
 leg.addEventListener('pointerdown', ev => ev.stopPropagation());
 leg.addEventListener('click', ev => { if (ev.target.closest('[data-x]')) closeLegend(); });
+/* لوحة «التحديث اللحظي» في وضع التعديل: الحالة، ومفتاح الجرس، وزرار تجربة */
+function bellSec() {
+ const k = SRC.gh.bell, L = LIVE.last;
+ const st = !LIVE.on ? ['bad', `الصفحة مش سامعة على القناة${LIVE.err ? ` (${LIVE.err})` : ''}. الزوار برضه غالبًا مش هيسمعوا.`]
+  : !k ? ['warn', 'سامعة، بس مفيش مفتاح جرس: الحفظ هيوصل للزوار بعد ما GitHub Pages ينشر (حوالي دقيقة).']
+  : L && L.why ? ['bad', `آخر جرس مبعتش: ${L.why}`]
+  : ['ok', L ? 'شغال: آخر حفظ ظهر عند الكل على طول.' : 'جاهز: سامعة على القناة، ومفتاح الجرس موجود.'];
+ return `<section class="sec"><h3 class="sh">التحديث اللحظي (الجرس)</h3>
+  <div class="bst ${st[0]}"><i class="led"></i><span>${esc(st[1])}</span></div>
+  <label class="fld"><span>مفتاح الجرس (Ably publish)${k ? ': موجود' : ''}</span><input id="bellKey" type="password" dir="ltr" placeholder="${k ? '•••••••• (اكتب جديد عشان تغيّره)' : 'xxxx.yyyy:zzzz'}" autocomplete="off" spellcheck="false"></label>
+  <div class="row wrap"><button class="btn grow" data-act="bellSet">${ic('save')}${k ? 'غيّر المفتاح' : 'حط المفتاح'}</button><button class="btn grow" data-act="bellTest" ${k ? '' : 'disabled'}>${ic('refresh')}جرّب الجرس</button>${k ? `<button class="btn grow" data-act="bellDel">${ic('trash')}شيله</button>` : ''}</div>
+  <p class="hint">«جرّب الجرس» بيبعت رسالة اختبار الزوار بيتجاهلوها، ويقولك وصلت في قد إيه. المفتاح بيتحفظ في المتصفح ده بس، زي مفتاح GitHub.</p>
+ </section>`;
+}
 function toolsView() {
  const [cls, , long] = srcInfo(), n = editCount();
  const canLink = SRC.mode !== 'http';
@@ -1225,6 +1492,7 @@ function toolsView() {
   <div class="row wrap"><button class="btn grow" data-act="dlcsv">${ic('down')}team.csv</button><button class="btn grow" data-act="dljson">${ic('down')}board.json</button></div>
   <p class="hint">${SRC.gh ? 'الحفظ بيعمل commit لـ <code>data/team.csv</code> و<code>data/board.json</code> في الريبو. كل اللي في الملفين دول ظاهر لكل زوار الموقع.' : 'يُفتح <code>data/team.csv</code> في Excel مباشرة. احفظه بصيغة «CSV UTF-8» حتى تبقى الأسماء العربية سليمة، وتتحدث الخريطة وحدها بعد الحفظ.'}</p>
  </section>
+ ${SRC.gh && liveCfg() ? bellSec() : ''}
  ${legend}
  ${view}
  <section class="sec"><h3 class="sh">المسارات الفرعية</h3>
@@ -1290,10 +1558,15 @@ function docView(id) {
   <p class="hint">${SRC.mode === 'embedded' ? 'اربط مجلد المشروع من «الأدوات» لعرض ملف العقد، أو شغّل start.cmd.' : 'تعذّرت قراءة الملف: ' + esc(d.err)}</p>
   ${SRC.mode === 'embedded' ? `<div class="row"><button class="btn pri grow" data-act="${SRC.pendingDir ? 'relink' : 'link'}">${ic('folder')}${SRC.pendingDir ? 'إعادة الربط' : 'ربط مجلد المشروع'}</button></div>` : ''}`;
  const mt = d.meta, st = stOf(mt.status), list = v => Array.isArray(v) ? v.join('، ') : (v || '');
- if (docEdit === id) return `${bar('تعديل: ' + esc(mt.title || f.t), true)}
- <p class="hint" style="margin-top:0">بتعدّل <code>${esc(f.doc)}</code> بصيغة Markdown. الرأس اللي بين سطرين <code>---</code> فيه الحالة والإصدار والمراجعين. (Ctrl+S للحفظ)</p>
- <label class="fld"><span>نص العقد</span><textarea id="docTx" class="doctx" dir="auto" spellcheck="false">${esc(d.raw)}</textarea></label>
- <div class="row wrap"><button class="btn pri grow" data-act="docSave">${ic(SRC.writable ? 'save' : 'down')}${SRC.gh ? 'حفظ على GitHub' : SRC.writable ? 'حفظ العقد' : 'تنزيل الملف'}</button><button class="btn grow" data-act="docCancel">${ic('close')}إلغاء</button></div>`;
+ if (docEdit === id) {
+  if (!LPS || LPS.id !== id) lpStart(id);
+  return `${bar('تعديل: ' + esc(mt.title || f.t), true)}
+ <div class="lpbar"><div class="seg" role="group" aria-label="طريقة التعديل"><button data-act="lpMode" data-m="lp" class="${LPS.mode === 'lp' ? 'on' : ''}">معاينة حية</button><button data-act="lpMode" data-m="raw" class="${LPS.mode === 'raw' ? 'on' : ''}">Markdown كامل</button></div><span class="lpdirty" id="lpDirty"${lpDirty() ? '' : ' hidden'}>● تعديلات ماتحفظتش</span></div>
+ ${LPS.restored ? `<div class="lprest${LPS.restored === 'stale' ? ' stale' : ''}"><span>${LPS.restored === 'stale' ? 'رجّعتلك تعديلات ماتحفظتش من قبل، بس العقد اتغيّر على الموقع من ساعتها. راجعها قبل ما تحفظ عشان متمسحش تعديل حد تاني.' : 'رجّعتلك تعديلات ماتحفظتش من المرة اللي فاتت.'}</span><button class="btn" data-act="lpDiscard">${ic('close')}ارمِها وابدأ من المحفوظ</button></div>` : ''}
+ <p class="hint" style="margin-top:0">${LPS.mode === 'lp' ? 'اضغط على أي جزء عشان تكتب فيه، وبيرجع يتعرض لما تسيبه. الأسهم ↑↓ بتنقلك بين الأجزاء، وEnter مرتين = فقرة جديدة، وEsc للخروج. Ctrl+ضغطة على لينك بتفتحه.' : `ده نص <code>${esc(f.doc)}</code> كله. الرأس اللي بين سطرين <code>---</code> فيه الحالة والإصدار والمراجعين.`} (Ctrl+S للحفظ)</p>
+ <div class="md lp${LPS.mode === 'raw' ? ' raw' : ''}" id="lp"></div>
+ <div class="row wrap lpsave"><button class="btn pri grow" data-act="docSave">${ic(SRC.writable ? 'save' : 'down')}${SRC.gh ? 'حفظ على GitHub' : SRC.writable ? 'حفظ العقد' : 'تنزيل الملف'}</button><button class="btn grow" data-act="docCancel">${ic('close')}إلغاء</button></div>`;
+ }
  return `${bar(esc(mt.title || f.t), true)}
  <div class="dochead"><span class="st ${st[1]}">${st[0]}</span><h2>${esc(mt.title || f.t)}</h2><p class="mute" style="margin:2px 0 0">${esc(mt.interface || f.s)}</p>
   <div class="metas"><span>الإصدار ${esc(mt.version || '—')}</span><span>آخر تحديث ${esc(mt.updated || '—')}</span><span>الكتّاب: ${esc(list(mt.owners) || '—')}</span><span>المراجعون: ${esc(list(mt.reviewers) || '—')}</span></div>
@@ -1342,6 +1615,7 @@ pv.addEventListener('change', ev => {
 pv.addEventListener('keydown', ev => {
  if (ev.key !== 'Enter' || ev.target.tagName !== 'INPUT' || ev.target.id === 'q') return;
  if (ev.target.id === 'ghTok' || ev.target.id === 'ghRepo' || ev.target.id === 'ghBell') { const b = $('[data-act="ghOn"]', pv); if (b && !b.disabled) act('ghOn', b); }
+ else if (ev.target.id === 'bellKey') { const b = $('[data-act="bellSet"]', pv); if (b) act('bellSet', b); }
  else ev.target.blur();
 });
 let armT = 0;
@@ -1378,19 +1652,40 @@ async function act(a, b) {
    catch (e) { toast(e.message || String(e), 'bad'); if (b.isConnected) b.disabled = false; }
    break;
   }
+  case 'bellSet': case 'bellDel': {
+   const v = a === 'bellDel' ? '' : (($('#bellKey') || {}).value || '').trim();
+   if (a === 'bellSet' && !/^[^.\s:]+\.[^.\s:]+:\S+$/.test(v)) { toast('ده مش شكل مفتاح Ably (xxxx.yyyy:zzzz).', 'bad'); break; }
+   const rem = !!(ghSaved() || {}).remember;
+   if (v) SRC.gh.bell = v; else delete SRC.gh.bell;
+   ghStore(SRC.gh, rem); LIVE.last = null; renderPanel('none');
+   toast(v ? 'اتحط مفتاح الجرس. جرّبه بـ «جرّب الجرس».' : 'اتشال مفتاح الجرس.', 'ok'); break;
+  }
+  case 'bellTest': {
+   b.disabled = true; toast('بجرّب الجرس…');
+   const r = await bellTest(); LIVE.last = { at: Date.now(), why: r.ok ? '' : r.why };
+   toast(r.ok ? `الجرس شغال: الرسالة راحت ورجعت في ${(r.ms / 1000).toFixed(1)} ثانية.` : `الجرس مش شغال: ${r.why}`, r.ok ? 'ok' : 'bad');
+   renderPanel('none'); break;
+  }
   case 'ghOff': ghDisconnect(); await loadAll(); toast('خرجت من وضع التعديل. المفتاح اتمسح من المتصفح ده.', 'ok'); break;
-  case 'docEdit': if (!viewOnly() && detail && detail.k === 'd') { docEdit = detail.id; renderPanel('none'); } break;
-  case 'docCancel': docEdit = null; renderPanel('none'); break;
+  case 'docEdit': if (!viewOnly() && detail && detail.k === 'd') { docEdit = detail.id; LPS = null; renderPanel('none'); } break;
+  case 'docCancel':
+   if (lpDirty() && !b.classList.contains('arm')) { b.classList.add('arm'); b.lastChild.textContent = 'اضغط تاني عشان ترمي التعديلات'; clearTimeout(armT); armT = setTimeout(() => { if (b.isConnected) { b.classList.remove('arm'); b.lastChild.textContent = 'إلغاء'; } }, 3000); break; }
+   if (LPS) lpDraftDrop(LPS.id); docEdit = null; LPS = null; renderPanel('none'); break;
+  case 'lpDiscard': if (LPS) { const id = LPS.id; lpDraftDrop(id); LPS = null; lpStart(id); renderPanel('none'); } break;
+  case 'lpMode': if (LPS && b.dataset.m !== LPS.mode) {
+   if (LPS.mode === 'lp') { LPS.active = -1; lpReflow(); LPS.rawText = lpJoin(LPS); LPS.mode = 'raw'; }
+   else { Object.assign(LPS, lpSplit(LPS.rawText)); LPS.mode = 'lp'; LPS.active = -1; }
+   renderPanel('none'); } break;
   case 'docSave': {
-   const f = docEdit && IFby[docEdit], tx = $('#docTx'); if (!f || !tx || busy) break;
-   const text = tx.value;
+   const f = docEdit && IFby[docEdit]; if (!f || !LPS || busy) break;
+   const text = lpRaw();
    if (!SRC.writable) { download(f.doc.split('/').pop(), text, 'text/markdown;charset=utf-8'); toast('نزل الملف. حطه في مجلد contract.', 'ok'); break; }
    busy = true; if (SRC.gh) toast('جاري الحفظ على GitHub…');
    try {
     const sha = await writeText(f.doc, text); setDoc(f, text); lastText[f.doc] = text;
     try { SRC.st[f.doc] = await stampOf(f.doc); } catch (_) {}
-    docEdit = null; updateCards(); renderPanel('none');
-    toast(!SRC.gh ? 'اتحفظ العقد.' : (await bell(sha, [f.doc])) ? 'اتحفظ العقد على GitHub، وظهر عند الكل.' : 'اتحفظ العقد على GitHub. التحديث اللحظي مش شغال دلوقتي، فهيظهر للزوار خلال دقيقة أو اتنين.', 'ok');
+    lpDraftDrop(f.id); docEdit = null; LPS = null; updateCards(); renderPanel('none');
+    if (!SRC.gh) toast('اتحفظ العقد.', 'ok'); else bellToast('اتحفظ العقد على GitHub', await bell(sha, [f.doc]));
    } catch (e) { toast(errMsg(e), 'bad'); }
    finally { busy = false; }
    break;
@@ -1455,13 +1750,18 @@ document.addEventListener('keydown', ev => {
  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') { ev.preventDefault(); save(); return; }
  if (typing) return;
  const onBoard = !document.activeElement || document.activeElement === document.body || bd.contains(document.activeElement);
- if (ev.key === 'Escape') { if (CH) closeChooser(); else if (legOpen()) closeLegend(); else if (linkSrc) setSrc(null); else if (detail) select(null, 'bk'); else if (sheet) closeSheet(); }
+ if (ev.key === 'Escape') { if (CH) closeChooser(); else if (legOpen()) closeLegend(); else if (linkSrc) setSrc(null); else if (detail && !docEdit) select(null, 'bk'); else if (sheet && !docEdit) closeSheet(); }
  else if ((ev.key === 'F2' || ev.key === 'Enter') && onBoard && sel && sel.k === 'l' && !viewOnly()) { ev.preventDefault(); openLabelEditor(sel.id); }
  else if (ev.key === '+' || ev.key === '=') zoomBtn(.8);
  else if (ev.key === '-') zoomBtn(1.25);
  else if (ev.key === '0') fit();
  else if (ev.key.toLowerCase() === 'l') setMode(mode === 'link' ? 'move' : 'link');
 });
+
+/* وانت بتكتب في أي خانة، أنيميشن الخطوط بيقف عشان الكتابة متتقلش */
+const isField = el => !!el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable);
+document.addEventListener('focusin', e => { if (isField(e.target)) document.body.classList.add('typing'); });
+document.addEventListener('focusout', e => { if (isField(e.target) && !isField(e.relatedTarget)) document.body.classList.remove('typing'); });
 
 /* ================= التشغيل ================= */
 new ResizeObserver(() => { if (!userZoomed) fit(false); else setVB(); }).observe($('.boardWrap'));
