@@ -133,6 +133,7 @@ function updateCards() {
  IF.forEach(f => { const d = DOCS[f.id]; f.dot.setAttribute('class', 'cdot ' + (d && d.ok ? 'k-' + stOf(d.meta.status)[1] : 'k-none')); });
  // العقود اتغيّرت: نعيد قراءة جداول الاتجاهات، وحالة كل سهم معاها
  RULES = IF.flatMap(f => (DOCS[f.id] && DOCS[f.id].ok && DOCS[f.id].rows) || []);
+ ITEMS = IF.flatMap(f => (DOCS[f.id] && DOCS[f.id].ok && DOCS[f.id].items) || []);
  buildLinks();
 }
 
@@ -160,6 +161,8 @@ function buildNodes() {
  retitle(); measure();
 }
 function retitle() { members.forEach(m => { const e = E[m.name]; if (e) e.ti.textContent = `${m.name} · ${m.track}${m.group ? ' · المجموعة ' + m.group : ''}${m.subtrack ? ' · ' + m.subtrack : ''}${m.task ? '\n' + m.task : ''}`; }); }
+/* الاسم المخفي (الخريطة مصغّرة) طوله بيتقاس صفر، فبنعيد القياس أول ما الأسامي تظهر أو الخط يتحمّل. */
+function remeasure() { requestAnimationFrame(() => { if (namesOn()) measure(); }); }
 function measure() { for (const n in E) { const e = E[n]; try { e.w = Math.ceil(e.tx.getComputedTextLength()) || e.w; } catch (_) {} e.flip = null; } updateAll(); }
 const namesOn = () => showNames && !far;
 function chipBox(n) { const e = E[n], p = pos[n]; if (!namesOn()) return [p[0] - 14, p[0] + 14]; return e.flip ? [p[0] - e.w - 32, p[0] + 14] : [p[0] - 14, p[0] + e.w + 32]; }
@@ -209,6 +212,31 @@ function parseRules(id, body) {
  }
  return out;
 }
+/* التسليمات: أي جدول في عقد فيه «البند» و«الميعاد» بيتحول لقايمة: مين يسلّم إيه لمين وإمتى.
+   منها صفحة كل عضو. «من» و«إلى» أسامي من team.csv (أكتر من اسم بينهم «،»). */
+const names = s => String(s || '').split(/\s*[،,+]\s*/).map(x => x.trim()).filter(x => x && !/^[—–-]+$/.test(x));
+function parseItems(id, body) {
+ const out = [];
+ for (const t of mdTables(body)) {
+  const ix = (...h) => t.H.findIndex(x => h.includes(x)), iI = ix('البند'), iE = ix('الميعاد'), iQ = ix('الكمية', 'الإشارة', 'التسليم');
+  if (iI < 0 || iE < 0 || iQ < 0) continue;
+  const iF = ix('من'), iT = ix('إلى'), iW = ix('مستني'), iS = ix('الحالة'), iV = ix('القيمة'), iU = ix('الوحدة'), at = (r, i) => i < 0 ? '' : (r[i] || '').trim();
+  for (const r of t.rows) if (/^[A-Z]+-\d+$/.test(at(r, iI))) out.push({ id: at(r, iI), q: at(r, iQ), who: names(at(r, iF)), whom: names(at(r, iT)), wait: names(at(r, iW)), due: at(r, iE), st: at(r, iS) || 'لسه', val: at(r, iV), unit: at(r, iU), doc: id });
+ }
+ return out;
+}
+let ITEMS = [];
+const itemDone = x => /^(اتسلّ?م|اتأكد)$/.test(x.st);
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const itemLate = x => !itemDone(x) && /^\d{4}-\d\d-\d\d$/.test(x.due) && x.due < today();
+const dueTxt = d => { const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(d); return m ? `${+m[3]} ${['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'][m[2] - 1] || ''}` : d || '—'; };
+/* ملخص العقد: من جداوله نفسها، عشان ميبقاش فيه نسخة تانية تتلخبط. flows في config.js احتياطي بس. */
+function flowsOf(f) {
+ const g = {}; ((DOCS[f.id] || {}).rows || []).forEach(r => { const k = `${r.from} → ${r.to}`, a = g[k] = g[k] || []; if (!a.includes(r.q)) a.push(r.q); });
+ const out = Object.entries(g).map(([k, a]) => `${k}: ${a.slice(0, 5).join(' · ')}${a.length > 5 ? ` · +${a.length - 5}` : ''}`);
+ return out.length ? out : f.f;
+}
+const flowsHTML = f => flowsOf(f).map(x => { const i = x.indexOf(': '); return i < 0 ? esc(x) : `<b class="fdir">${esc(x.slice(0, i))}</b> <bdi>${esc(x.slice(i + 2))}</bdi>`; });
 const pairRows = (a, b) => RULES.filter(r => r.from === a && r.to === b && r.type);
 const splitLabel = s => String(s || '').split(/\s*·\s*/).map(x => x.trim()).filter(Boolean);
 const docTitle = id => (DOCS[id] && DOCS[id].ok && DOCS[id].meta.title) || (IFby[id] || {}).t || id;
@@ -479,7 +507,7 @@ function scale() { const r = bd.getBoundingClientRect(); return Math.min(r.width
 function setVB() {
  bd.setAttribute('viewBox', `${vb.x.toFixed(2)} ${vb.y.toFixed(2)} ${vb.w.toFixed(2)} ${vb.h.toFixed(2)}`);
  const f = scale() < .45;
- if (f !== far) { far = f; bd.classList.toggle('far', far); for (const n in E) E[n].flip = null; schedule(); }
+ if (f !== far) { far = f; bd.classList.toggle('far', far); for (const n in E) E[n].flip = null; schedule(); if (!far) remeasure(); }
  if (CH || LED) placeOverlays();
 }
 function zoomAt(p, k) { const nw = clamp(vb.w * k, 260, 4200); k = nw / vb.w; vb.x = p[0] - (p[0] - vb.x) * k; vb.y = p[1] - (p[1] - vb.y) * k; vb.w *= k; vb.h *= k; setVB(); }
@@ -762,7 +790,7 @@ function md(src) {
   if (isRow(l) && i + 1 < L.length && /^\s*\|?\s*:?-{2,}/.test(L[i + 1])) {
    flush(); const row = s => s.trim().replace(/^\||(?<!\\)\|$/g, '').split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, '|'));
    const h = row(l); i += 2; const rows = []; while (i < L.length && isRow(L[i])) rows.push(row(L[i++]));
-   out.push(`<div class="tbl"><table><thead><tr>${h.map(c => `<th dir="auto">${inline(c)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${h.map((_, j) => `<td dir="auto">${inline(r[j] || '')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+   out.push(`<div class="tbl"><table><thead><tr>${h.map(c => `<th dir="auto">${inline(c)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${h.map((_, j) => `<td dir="auto"${/^([A-Z]+-\d+|\d{4}-\d\d-\d\d|(SWC|MDF|HWA) → (SWC|MDF|HWA))$/.test((r[j] || '').trim()) ? ' class="nw"' : ''}>${inline(r[j] || '')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
    continue;
   }
   const LI = /^(\s*)([-*+]|\d+[.)])(?:\s+(.*))?$/;
@@ -985,7 +1013,7 @@ function lpClick(ev) {
 const stOf = s => ({ draft: ['مسودة', 'draft'], 'in-review': ['قيد المراجعة', 'review'], review: ['قيد المراجعة', 'review'], approved: ['معتمد', 'ok'] })[String(s || 'draft').trim().toLowerCase()] || ['مسودة', 'draft'];
 const DOCS = {}, lastText = {};
 let docEdit = null; // id العقد اللي بيتعدّل دلوقتي
-function setDoc(f, raw) { const { meta, body } = frontMatter(raw), b = body.replace(/<!--[\s\S]*?-->/g, ''); DOCS[f.id] = { ok: true, raw, meta, html: md(b), rows: parseRules(f.id, b) }; }
+function setDoc(f, raw) { const { meta, body } = frontMatter(raw), b = body.replace(/<!--[\s\S]*?-->/g, ''); DOCS[f.id] = { ok: true, raw, meta, html: md(b), rows: parseRules(f.id, b), items: parseItems(f.id, b) }; }
 async function loadDoc(f) {
  try { setDoc(f, await readText(f.doc)); }
  catch (e) { DOCS[f.id] = { ok: false, err: e.message }; }
@@ -1421,8 +1449,9 @@ function listHTML() {
 }
 function contractView() {
  return `${bar('العقد')}<p class="hint" style="margin-top:0">اضغط على أي تقاطع في الخريطة أو على بطاقة هنا لفتح ملف العقد. تُكتب الملفات داخل مجلد <code>contract/</code> وتُراجَع بتغيير الحالة في رأس الملف.</p>
+ ${!viewOnly() && badNames().length ? `<p class="hint late">أسامي في العقود مش موجودة في ملف الفريق: ${badNames().map(([n, ids]) => `${esc(n)} (<bdi>${esc([...new Set(ids)].join('، '))}</bdi>)`).join(' · ')}</p>` : ''}
  ${IF.map(f => { const d = DOCS[f.id], st = d && d.ok ? stOf(d.meta.status) : null, mt = d && d.ok ? d.meta : {};
-  return `<button class="dc" data-doc="${f.id}">${st ? `<span class="st ${st[1]}">${st[0]}</span>` : '<span class="st none">غير مربوط</span>'}<b>${esc(f.t)}</b><small>${esc(f.s)}</small><p>${f.f.map(esc).join('<br>')}</p><span class="meta">${st ? `الإصدار ${esc(mt.version || '—')} · آخر تحديث ${esc(mt.updated || '—')} · المراجعون ${(Array.isArray(mt.reviewers) ? mt.reviewers.length : 0)}` : esc(f.doc)}</span></button>`; }).join('')}`;
+  return `<button class="dc" data-doc="${f.id}">${st ? `<span class="st ${st[1]}">${st[0]}</span>` : '<span class="st none">غير مربوط</span>'}<b>${esc(f.t)}</b><small>${esc(f.s)}</small><p>${flowsHTML(f).join('<br>')}</p><span class="meta">${st ? `الإصدار ${esc(mt.version || '—')} · آخر تحديث ${esc(mt.updated || '—')} · المراجعون ${(Array.isArray(mt.reviewers) ? mt.reviewers.length : 0)}` : esc(f.doc)}</span></button>`; }).join('')}`;
 }
 const OPS = [['ok', 'واضح تمامًا', 'مطابق لصف في عقد «معتمد».'], ['draft', 'باهت شوية', 'مطابق لصف في عقد لسه «مسودة» أو «قيد المراجعة».'], ['free', 'باهت', 'حر: مش في العقد، أو نوعه مختلف عن العقد، أو جوه نفس التخصص.']];
 function legendHTML() {
@@ -1500,6 +1529,16 @@ function toolsView() {
   : '<p class="hint">لا توجد مسارات فرعية بعد. اكتب اسم المسار الفرعي لكل عضو في عمود «المسار الفرعي» داخل team.csv، أو من بطاقة العضو هنا، فتتجمع الأسماء المتشابهة في غشاء واحد على الخريطة.</p>'}
  </section>`;
 }
+function itemRow(x, dir) {
+ const who = (dir === 'out' ? x.whom : x.who).join('، ') || '—', late = itemLate(x);
+ return `<button class="mi it" data-doc="${x.doc}"><span class="itid">${esc(x.id)}</span><span class="mt"><b><bdi>${esc(x.q)}</bdi></b><small>${dir === 'out' ? 'لـ' : 'من'} ${esc(who)}${x.wait.length && !itemDone(x) ? ` · مستني <bdi>${esc(x.wait.join('، '))}</bdi>` : ''}</small><small class="${late ? 'late' : ''}">${late ? 'فات ميعاده: ' : ''}${esc(dueTxt(x.due))} · ${esc(x.st)}</small></span></button>`;
+}
+function itemsHTML(n) {
+ const by = (a, b) => (a.due || '9').localeCompare(b.due || '9'), out = ITEMS.filter(x => x.who.includes(n)).sort(by), inn = ITEMS.filter(x => x.whom.includes(n)).sort(by);
+ return `${out.length ? `<h3 class="sh">مستنيين منه (${out.length})</h3>${out.map(x => itemRow(x, 'out')).join('')}` : ''}${inn.length ? `<h3 class="sh">هو مستني (${inn.length})</h3>${inn.map(x => itemRow(x, 'in')).join('')}` : ''}`;
+}
+/* أسامي في العقود مش موجودة في team.csv (بتظهر لأدهم في وضع التعديل بس) */
+function badNames() { const m = {}; ITEMS.forEach(x => [...x.who, ...x.whom].forEach(n => { if (!byName[n]) (m[n] = m[n] || []).push(x.id); })); return Object.entries(m); }
 function memberView(n) {
  const m = byName[n]; if (!m) return `${bar('عضو', true)}<div class="empty">لم يعد هذا العضو موجودًا في team.csv.</div>`;
  const c = rgb(tint(pos[n] || [0, 0], m.track));
@@ -1517,6 +1556,7 @@ function memberView(n) {
  <label class="fld"><span>ملاحظات (عامة: بتظهر لكل الزوار)</span><textarea id="fNotes" rows="2">${esc(m.notes)}</textarea></label>
  <p class="hint">${ed ? `تعديلات لم تُحفظ بعد في team.csv (${ed}).` : 'هذه الحقول مقروءة من data/team.csv، وما تغيّره يُكتب فيه عند الحفظ.'}</p>`}
  <div class="row wrap">${ro ? '' : `<button class="btn grow" data-act="startLink">${ic('link')}ابدأ خطًّا من هذا العضو</button>`}<button class="btn grow" data-act="center">${ic('fit')}إظهاره على الخريطة</button></div>
+ ${itemsHTML(n)}
  <h3 class="sh">الروابط (${out.length + inn.length})</h3>
  ${out.length + inn.length ? out.map(x => li(x, 'إلى', x.l.b)).join('') + inn.map(x => li(x, 'من', x.l.a)).join('') : `<p class="hint">${ro ? 'مفيش خطوط للعضو ده لسه.' : 'لا توجد خطوط بعد. فعّل «ربط» ثم اسحب من هذا العضو إلى عضو آخر.'}</p>`}`;
 }
@@ -1552,7 +1592,7 @@ function subView(s) {
 }
 function docView(id) {
  const f = IFby[id], d = DOCS[id];
- const sum = `<div class="sumbox"><b>الملخص</b>${f.f.map(x => `<div class="ltr">${esc(x)}</div>`).join('')}<span class="mute">${esc(f.n)}</span></div>`;
+ const sum = `<div class="sumbox"><b>الملخص</b>${flowsHTML(f).map(x => `<div class="ltr">${x}</div>`).join('')}<span class="mute">${esc(f.n)}</span></div>`;
  if (!d) return `${bar('عقد', true)}<div class="skel" style="width:40%"></div><div class="skel"></div><div class="skel" style="width:85%"></div><div class="skel" style="width:70%"></div>`;
  if (!d.ok) return `${bar('عقد', true)}<div class="dochead"><span class="st none">غير مربوط</span><h2>${esc(f.t)}</h2><p class="mute">${esc(f.s)}</p><button class="path" data-act="copy" data-path="${esc(f.doc)}">${ic('copy')}<code>${esc(f.doc)}</code></button></div>${sum}
   <p class="hint">${SRC.mode === 'embedded' ? 'اربط مجلد المشروع من «الأدوات» لعرض ملف العقد، أو شغّل start.cmd.' : 'تعذّرت قراءة الملف: ' + esc(d.err)}</p>
@@ -1634,7 +1674,7 @@ async function act(a, b) {
   case 'save': save(); break;
   case 'dlcsv': download('team.csv', toCSV(members, TEAM_META), 'text/csv;charset=utf-8'); break;
   case 'dljson': download('board.json', JSON.stringify(boardObj(Date.now()), null, 2), 'application/json'); break;
-  case 'names': showNames = !showNames; bd.classList.toggle('nolb', !showNames); b.setAttribute('aria-checked', showNames); savePrefs(); for (const n in E) E[n].flip = null; schedule(); break;
+  case 'names': showNames = !showNames; bd.classList.toggle('nolb', !showNames); b.setAttribute('aria-checked', showNames); savePrefs(); for (const n in E) E[n].flip = null; schedule(); remeasure(); break;
   case 'arrange': tweenTo(layout()); toast('رُتِّب الأعضاء حسب التخصص ثم المسار الفرعي.'); break;
   case 'fit': if (MOB.matches) closeSheet(); fit(); break;
   case 'clear':
@@ -1788,6 +1828,7 @@ const pollMs = () => { const P = CFG.pollSeconds || {}; return 1000 * (localEdit
  await loadAll();
  liveConnect();
  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { measure(); buildSubs(); buildLinks(); });
+ if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', remeasure);
  if (!pr.seen) { toast(MOB.matches ? 'قرّب بإصبعين لرؤية الأسماء، واسحب أي عضو لتحريكه.' : 'اسحب الأعضاء لتحريكهم، واستخدم عجلة الفأرة للتكبير.'); savePrefs(); }
  if (!legSeen) { legSeen = true; savePrefs(); openLegend(); } // دليل الخطوط بيظهر أول زيارة بس، وبعدها من زر «؟»
 })();

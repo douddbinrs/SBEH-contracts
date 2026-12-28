@@ -21,31 +21,31 @@ window.MAP_CONFIG = {
  live: { listenKey: '-0YtVQ.C0IZLg:QvYGncJKHb976Cu-6rZ7uqpdvT9KTLrq2b_-4bw3Bgk', channel: 'sbeh-map' },
 
  /* عقود التقاطعات. between: التخصصات اللي بين بعض (3 = العقد المشترك في النص).
-    flows: الملخص اللي بيظهر على البطاقة. لازم يطابق ملف العقد نفسه. */
+    flows: ملخص احتياطي. الملخص اللي بيظهر بيتحسب لوحده من جداول العقد (عمود «الاتجاه»). */
  contracts: [
   {
    id: 'shared', between: ['SWC', 'MDF', 'HWA'], doc: 'contract/shared-contract.md',
    title: 'Shared Contract', sub: 'SWC · MDF · HWA',
    flows: ['units · limits · CSV log · acceptance'],
-   note: 'وحدات SI، وجدول حدود واحد، وتنسيق سجلات موحّد، ومعيار قبول لكل وحدة.',
+   note: 'وحدات SI، وجدول حدود واحد، وتنسيق سجلات موحّد، والاختبارات، وسجل القرارات.',
   },
   {
    id: 'sensors', between: ['SWC', 'MDF'], doc: 'contract/sensors-limits.md',
    title: 'Sensors & Limits', sub: 'SWC ⇄ MDF',
-   flows: ['MDF → SWC: position · detect · torque limit', 'SWC → MDF: energy per pulse · η'],
-   note: 'حساسات الـplate وأقصى عزم فرملة مسموح به. عند العطل يُفصل المولد (fail-safe).',
+   flows: ['MDF → SWC: torque limit', 'SWC → MDF: energy per pulse · η'],
+   note: 'حد العزم والطاقة والكفاءة. المقاسات والقراءات بتعدّي على الهاردوير. عند العطل يُفصل المولد (fail-safe).',
   },
   {
    id: 'signals', between: ['HWA', 'SWC'], doc: 'contract/signals-control.md',
    title: 'Signals & Control', sub: 'HWA ⇄ SWC',
-   flows: ['HWA → SWC: V · I · Temp · fault', 'SWC → HWA: PWM · enable'],
+   flows: ['HWA → SWC: v_gen · i_gen · v_bat · stroke · fault', 'SWC → HWA: enable · PWM'],
    note: 'جدول إشارات (المدى والمقياس والـpin ومعدل العينات). حدود الأمان في العتاد ومستقلة عن البرنامج.',
   },
   {
    id: 'shaft', between: ['MDF', 'HWA'], dist: .76, doc: 'contract/shaft-generator.md',
    title: 'Shaft & Generator', sub: 'MDF ⇄ HWA',
-   flows: ['MDF → HWA: rpm · torque · pulse time', 'HWA → MDF: load torque (damping)'],
-   note: 'المولد: k وRa وأقصى rpm والجهد. التركيب: المحور والـkeyway والـcoupling.',
+   flows: ['MDF → HWA: Fmax · Hmax · rpm · torque', 'HWA → MDF: generator · load torque · PCB size'],
+   note: 'القوة والسرعة والعزم من الميكانيكا، والمولد ومقاسات البوردة من الهاردوير.',
   },
  ],
 
